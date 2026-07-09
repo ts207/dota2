@@ -350,3 +350,56 @@ series mid 0.72 = 0.5 + 0.5*0.44. Binding them as the same event invented a
 28-point edge and settled the row against the wrong outcome. 192 rows had
 entered the window; they are archived under
 `logs/research_only/prefix_bo2_binding_bug/`.
+
+## Amendment, 2026-07-10: the first historical run is VOID (lookahead)
+
+The pre-registered pass was executed once against
+`snapshots.parquet` (sha256 `03f9730e...`, 141,176 snapshots / 2,371 matches /
+180 days). It reported H1 supported, difference **+0.1923**, 97.5% one-sided
+lower bound +0.1795, `P(<=0) = 0.0000`.
+
+**That result is void. It is not evidence for or against H1.**
+
+It was rejected on face validity before being believed: the signal arm beat its
+own ask by +0.060, and H2's top net-worth tertile won **92.75%** while priced at
+**0.6489**. A liquid market does not misprice by 28 points.
+
+**Cause.** `build_historical_dataset.py` computed
+`game_time_sec = price_timestamp - opendota_start_time`, then indexed
+`kills_log` and `radiant_gold_adv` -- both of which are on the *game clock*,
+zero at the horn -- with that number. OpenDota's `start_time` is not the horn.
+
+Evidence, in the order it was gathered:
+1. `max(kills_log.t) / duration = 0.997`, so `kills_log` and `duration` share a
+   clock that starts at the horn.
+2. Cached price windows end at `start_time + duration + 300`. If `start_time`
+   were the horn, the winner's price at that tick would be ~1.0. Measured over
+   2,371 matches: median **0.770**, and only **12.2%** are >= 0.95. The game is
+   still being played.
+3. The series is not truncated: the last tick falls within 120s of the requested
+   window end in **99.7%** of matches (median shortfall 29s).
+
+`start_time` is therefore the *draft* start, preceding the horn by roughly 900s
+(Captains Mode draft plus the 90s pregame). Every feature was read ~15 minutes
+into the future of the price it was matched against. `side_nw` in particular was
+sampled near the end of the game, which is why "ahead on net worth" appeared to
+win 93% of the time.
+
+**No horn timestamp is available.** OpenDota exposes only
+`start_time`, `duration`, `pre_game_duration` (a constant 90), and
+`first_blood_time`; none is the horn. Gamma's `game_start_time` is identical for
+every map of a series in 99.9% of 1,160 multi-map series -- it is the scheduled
+series start. STRATZ requires a token.
+
+**Status of H1 going forward.** The hypothesis, sample, estimator, arms and
+stopping rule are unchanged; only the time axis was wrong. But the analyst has
+now seen a (contaminated) outcome. Any corrected re-run is therefore recorded as
+**confirmatory with disclosure**, not blind confirmatory, and this amendment is
+committed before the corrected run is written. The live validation window is
+unaffected: it derives `game_time` from the GC's own `game_time` field and never
+used `start_time`.
+
+**Leakage direction, for whichever fix is chosen.** If the horn estimate is
+*later* than the true horn, computed game time is *earlier* than true, so every
+feature is read from the strict past. That is safe and merely attenuating. If it
+is earlier, features read the future. Any fix must therefore bias the horn late.
