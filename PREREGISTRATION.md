@@ -56,7 +56,8 @@ decision rows; that ledger was moved to
 The re-freeze re-saved the existing fitted pipelines and did **not** refit them:
 the coefficients of all three models are bit-identical across the re-save.
 
-Window opens: **2026-07-09T13:04:27.647226Z**.
+Window opens: **2026-07-09T14:00:16.956095Z** (reset from 13:04:27 after the
+even-length-series binding fix; see "Clock resets").
 
 Any change to features, model artifacts, thresholds, strategy specs,
 eligibility rules, market-binding rules, map-number derivation, or settlement
@@ -64,19 +65,104 @@ logic resets the validation clock again.
 
 ## Confirmatory Strategies
 
-Only these strategies are promotable from this validation window:
+Only this strategy is promotable from this validation window:
 
-1. `paper_winprob_logistic_evfilter_mapequiv_ask20_50_e05_gt900_mom100nonneg`,
-   refit under the capped momentum lookback; see "What changed in the artifact".
-2. `paper_gettoplive_kill_mom_favorite_hold_v2`.
+1. `paper_gettoplive_kill_mom_favorite_hold_v2`.
 
-The winprob model must use the same tower-state representation in training and
-live scoring:
+**`winprob_logistic_evfilter` is demoted to exploratory.** It does not beat the
+price it is anchored to. On 20,116 settled live snapshots across 49 matches:
 
-- schema: `decoded_top_live_lane_towers_v1`;
-- source: `building_state`;
-- live feature parity check: `side_tower` is non-null and non-constant on fresh
-  live-shaped rows where `building_state` is present.
+| predictor | Brier | AUC |
+|---|---:|---:|
+| `market_prob` (the ask) | 0.1590 | 0.852 |
+| model `fair_prob` | 0.1586 | 0.854 |
+
+The exposure-clustered bootstrap of the Brier difference is
+`+0.0000, 95% CI [-0.0127, +0.0113]`. Its standardized coefficient on
+`logit_market_price` is 1.20 while every game-state feature is below 0.30: it
+has learned to restate the ask. Its `gt900` filter loses money in-sample on the
+window it was chosen on (win 0.500 -> 0.429, pnl +0.33 -> -0.75). It is logged
+and reported, never promoted.
+
+This is not caused by a stale feed. The GC's `game_time` advances at slope
+1.0004 in wall clock, and market price changes lead our state changes by
+**60s**, not 900s (see "Feed freshness").
+
+## Controls
+
+`paper_market_only` is **retired as a control.** It buys at ask ~0.30 while the
+confirmatory rule buys at 0.50-0.80, and it traded 0.79-0.91 of the same map
+exposures (Jaccard). It cannot falsify anything the rule claims.
+
+The control is now **price-matched**: the same eligibility gates, the same ask
+band `[0.50, 0.80]`, the same `max_source_update_age_sec = 5.0`, and no
+`side_kill_mom` condition. The confirmatory claim is the *difference* between
+the two arms, not the level of either.
+
+Pilot (research-only, 6 days, first signal per exposure):
+
+| arm | trades | win | avg ask | edge |
+|---|---:|---:|---:|---:|
+| any favourite (price-matched control) | 62 | 0.565 | 0.605 | -0.041 |
+| `side_kill_mom >= 1` | 31 | 0.710 | 0.611 | **+0.099** |
+| `side_kill_mom < 1` | 56 | 0.554 | 0.612 | -0.063 |
+
+Buying favourites blindly loses. The kill condition separates by +0.156, day-
+clustered 95% CI `[-0.134, +0.338]`, `P(<=0) = 0.114`. Underpowered: the unit of
+inference is the **day** (6), not the trade (31).
+
+## Historical Validation Of The Kill-Momentum Rule
+
+The live window needs ~14-16 more collection days. A disjoint historical sample
+can answer the same question sooner. This section is committed **before any
+historical data is fetched or inspected.**
+
+**Sample.** Polymarket "Game N winner" markets joined to OpenDota pro matches,
+`2025-09-24` to `2026-06-17`. This interval is **disjoint from the pilot
+window** (2026-06-23 to 2026-07-05) and from the live validation window. Roughly
+3,400 matches over ~266 days.
+
+**Why this rule and not the model.** `side_kill_mom` needs only kills, game time
+and price. Kill counts reconcile *exactly* between OpenDota's `kills_log` and
+the GC feed. Net worth does not: OpenDota's `radiant_gold_adv` correlates 0.983
+with the GC's `radiant_lead` but carries a median absolute difference of 887
+gold. A rule thresholded on kills is immune to that; one thresholded on net
+worth is not. The winprob model depends on net worth and is not testable this
+way.
+
+**Primary hypothesis (H1), one-sided.** Among snapshots with `book_best_ask` in
+`[0.50, 0.80]`, `game_time_sec > 600`, and a fresh source,
+`P(win | side_kill_mom >= 1) > P(win | side_kill_mom < 1)`.
+
+**Estimator.** Win-rate difference between arms, matched within ask deciles.
+Confidence interval by bootstrap clustered on **calendar day**. The matched
+contrast is chosen because `prices-history` returns a single price, with no bid,
+ask or size: both arms are then priced identically and the contrast is
+independent of the unobserved spread. No PnL is claimed from historical data.
+
+**Secondary hypothesis (H2), one-sided, directional.** Among `side_kill_mom >= 1`
+signals, the edge is **decreasing in `side_nw`** (net-worth lead). Tested as the
+sign of the slope of win-rate on `side_nw` tertile, day-clustered.
+
+H2 is stated because the pilot showed edge +0.219 / +0.108 / -0.042 across
+behind / even / ahead tertiles. That is **eleven trades in the top bucket**,
+found by slicing 31 trades three ways. It is recorded here as a hypothesis
+precisely so it cannot later be presented as a finding. H2 does not gate
+promotion and cannot promote a strategy on its own.
+
+**Stopping and multiplicity.** Two hypotheses, both one-sided, both fixed above.
+Wilson / bootstrap bounds at 97.5%. The dataset is built and frozen before any
+outcome is computed. Exactly one analysis pass is run. Any subsequent slice is
+exploratory and must be labelled as such.
+
+**What a pass means.** H1 passing on the historical sample is *supporting*
+evidence, not promotion. Promotion still requires the live forward window to
+meet its own gates. Historical data cannot demonstrate executability: it has no
+book, no spread, no size, and no `executable_snapshot`.
+
+**What a failure means.** If H1 fails on ~266 days, the kill-momentum rule is
+dead and the live window should be closed early rather than run for another
+three weeks.
 
 ## What Changed In The Artifact
 
@@ -211,3 +297,42 @@ Two suspicions raised during the audit were investigated and **dismissed**:
   market-scope classification landed. Zero such rows exist after that instant.
 
 Both belong to the pilot window being retired and neither indicates a live bug.
+
+## Feed Freshness
+
+The GC's `top_source_tv_games` feed is **not** broadcast-delayed.
+`CSourceTVGameSmall.delay = 900` on every row ever logged; it is the SourceTV
+*video* delay for spectator clients, not the staleness of this metadata.
+
+- `game_time` advances at slope 1.0004 against wall clock.
+- Cross-correlating market price changes against our game-state changes over 50
+  matches and 39,677 snapshots peaks at lag **-60s** (r=0.102), tied with lag 0
+  (r=0.095). The -900s bucket sits at 0.052, the noise floor.
+- The gap between our implied horn and OpenDota's `start_time` is *variable*
+  (mean 890s, sd 178s, range 614-1797s). A fixed delay would be a spike at 900.
+  That gap is pre-game: OpenDota's `start_time` is match creation, not the horn.
+
+What is real: the GC refreshes each game's state every ~47s (median, p90 67s),
+so our state is stale by up to one refresh interval. That is the -60s peak.
+
+The GC holds undelayed state (the game server pushes
+`k_EMsgServerToGCRealtimeStats`) but no `ClientToGC` message requests it.
+`GetRealtimeStats` is the only client-facing route and needs a Steam Web API
+key. See `research/measure_feed_delay.py`.
+
+## Clock Resets
+
+| reset at | reason |
+|---|---|
+| 2026-07-09T13:04:27.647226Z | first snapshot carrying `league_id`, `market_scope`, `label_market_bucket`, decoded `tower_state` |
+| 2026-07-09T14:00:16.956095Z | even-length series no longer bound as decider-equivalent |
+
+**Even-length series.** EWC group stage is Bo2. The binder bound a market
+whenever `map_num == series_length`, which is decisive only for odd-length
+series: a Bo3 game 3 or Bo5 game 5 is played only when the series is tied. A Bo2
+game 2 can end 2-0 or 1-1, and Polymarket resolves a 1-1 tie 50-50, so the
+series leg is worth `0.5 + 0.5 * P(win map 2)`. Observed live: game-2 mid 0.44,
+series mid 0.72 = 0.5 + 0.5*0.44. Binding them as the same event invented a
+28-point edge and settled the row against the wrong outcome. 192 rows had
+entered the window; they are archived under
+`logs/research_only/prefix_bo2_binding_bug/`.
