@@ -403,3 +403,50 @@ used `start_time`.
 *later* than the true horn, computed game time is *earlier* than true, so every
 feature is read from the strict past. That is safe and merely attenuating. If it
 is earlier, features read the future. Any fix must therefore bias the horn late.
+
+## Amendment, 2026-07-10 (second): the horn cannot be recovered
+
+STRATZ was expected to supply a price-free horn via
+`horn = endDateTime - durationSeconds`. It does not. On 8/8 sampled matches
+`endDateTime - startDateTime - durationSeconds == 0` exactly: `endDateTime` is a
+derived field equal to `start + duration`, mirroring Valve's `start_time`. It
+carries no independent information about game-clock zero.
+
+**The draft offset is real and was measured without reference to resolution.**
+Cross-correlating first differences of the radiant leg's price against first
+differences of `radiant_gold_adv` (a game-clock quantity), over 392 matches and
+offsets from -600s to +1800s, peaks sharply at **+960s** (mean r = +0.147)
+against **+0s** (mean r = +0.038). `start_time` is the draft start.
+
+(The earlier "offset" of ~966s derived from first-tick-at-0.99 was measuring
+Polymarket's *resolution lag*, not the draft. Both happen to be ~960s. Match
+8754028170 shows the winner at 0.96 by `start+duration` but not crossing 0.99
+until `start+4009s`, i.e. ~1000s after the game ended.)
+
+**Per-match precision is insufficient.** Estimating the offset per match by
+argmax of the same correlation (gold changes and cumulative net kills against
+price changes), over 463 matches: median 960s, mean 945s, **sd 277s**, p5 420s,
+p95 1440s. Only 68% land within +/-180s of the median.
+
+`side_kill_mom` counts kills in a **100-second** trailing window. An alignment
+error of 180s reads kills from the future. A late safety margin large enough to
+make leakage improbable (~600s, ~2.2 sd) lags the feature by ten minutes and
+destroys the quantity being tested. There is no margin that is simultaneously
+leakage-safe and signal-preserving.
+
+**And the only per-match estimator available is price-derived**, because no
+source exposes a wall clock for game-clock zero. Timing the game from the price
+series and then testing whether kills beat that price is circular in precisely
+the direction that manufactures an edge.
+
+**Resolution.** The historical confirmatory test of H1 and H2 is **withdrawn**.
+It is not failed and not passed; the data cannot address it at the required time
+resolution. No result from `logs/research_only/historical/` may be cited as
+evidence for or against the kill-momentum rule.
+
+The live validation window is **unaffected**: it reads `game_time` from the GC's
+own `game_time` field on each snapshot and never touches `start_time`. It
+remains the sole confirmatory path, under its original terms -- primary strategy
+`paper_gettoplive_kill_mom_favorite_hold_v2`, gate 6 at a 97.5% one-sided Wilson
+bound, >=100 settled first-signal trades and >=30 unique matches, no interim
+looks at PnL.
