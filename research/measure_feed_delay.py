@@ -2,20 +2,36 @@
 
 Background
 ----------
-`CMsgClientToGCFindTopSourceTVGames` returns the SourceTV *broadcast* feed. Every
-row we have ever logged reports `delay = 900`, and anchoring our observed
-`game_time` against OpenDota's replay-derived `start_time` puts our state a
-median of 932s behind reality (IQR [870, 992]) on 50 of 50 matches.
+The GC feed is NOT broadcast-delayed. That was investigated carefully and the
+delay hypothesis was rejected:
 
-The GC does hold undelayed state -- the game server pushes it via
-`k_EMsgServerToGCRealtimeStats` -- but there is no `ClientToGC` message that
-asks for it. Of the 283 ClientToGC messages, none mentions realtime stats. The
-only client-facing exposure is Valve's HTTP wrapper, `GetRealtimeStats`, which
-returns `CMsgDOTARealtimeGameStatsTerse`.
+* `CSourceTVGameSmall.delay` is 900 on every row we have ever logged. It is the
+  SourceTV *video* delay for spectator clients, not the staleness of this
+  metadata.
+* `game_time` advances at slope 1.0004 against our wall clock.
+* Cross-correlating market price changes against our game-state changes over
+  50 matches peaks at lag **-60s** (r=0.102), tied with lag 0 (r=0.095). The
+  -900s bucket sits at 0.052, indistinguishable from noise. If we were 15
+  minutes behind, the price would lead our state by 15 minutes. It does not.
+* The gap between our implied horn and OpenDota's `start_time` is *variable*
+  (mean 890s, sd 178s, range 614-1797s). A fixed delay would be a spike at 900.
+  That gap is pre-game: draft, loading, horn countdown. OpenDota's `start_time`
+  is match creation, not the horn -- anchoring on it produced a 900s artifact.
 
-That message carries both `timestamp` and `game_time`, so a single call reveals
-its own freshness. We compare it against the GC's `game_time` for the same
-match at the same instant.
+What IS real: the GC refreshes each game's state every ~47s (median, p90 67s).
+So our state is stale by up to one refresh interval, which is the -60s peak.
+
+Whether that can be improved is the open question. `GetRealtimeStats` is Valve's
+HTTP wrapper over `CMsgDOTARealtimeGameStatsTerse`, fed by the game server via
+`k_EMsgServerToGCRealtimeStats`. There is no `ClientToGC` message that asks the
+GC for it -- of 283, none mentions realtime stats -- so the Web API is the only
+client-facing route.
+
+`MatchDetails` carries both `timestamp` and `game_time`, so a single call
+reveals its own freshness. This script compares it against the GC's `game_time`
+for the same match at the same instant. A gap of tens of seconds means the
+endpoint refreshes faster than the GC's ~47s and is worth polling; a gap near
+zero means both share a cadence and there is nothing to gain.
 
 Usage
 -----
@@ -102,7 +118,14 @@ def main() -> int:
         gap = rt_gt - (gc_gt or 0)
         ts_gap = (rt_ts - wall) if rt_ts else float("nan")
         lags.append(gap)
-        verdict = "realtime is FRESHER" if gap > 300 else ("same feed" if abs(gap) < 120 else "unclear")
+        # The GC refreshes every ~47s, so a gap in that band means realtime is
+        # simply more current; a large gap would mean a genuine delay we missed.
+        if gap > 120:
+            verdict = "realtime much fresher"
+        elif gap > 20:
+            verdict = "realtime fresher (sub-refresh)"
+        else:
+            verdict = "same cadence"
         print(f"{match_id:12s} {gc_gt:8.0f} {rt_gt:8.0f} {gap:+8.0f} {ts_gap:+11.1f}  {verdict}")
         time.sleep(1.0)
 
@@ -112,14 +135,14 @@ def main() -> int:
 
     median = sorted(lags)[len(lags) // 2]
     print(f"\nmedian (realtime game_time - GC game_time) = {median:+.0f}s over {len(lags)} games")
-    if median > 300:
-        print("=> GetRealtimeStats is materially fresher than the SourceTV feed.")
-        print("   Switching the game-state source removes the ~900s handicap.")
-    elif abs(median) < 120:
-        print("=> Both feeds carry the same delay. GetRealtimeStats buys nothing;")
-        print("   the ~900s staleness is imposed upstream and is not avoidable this way.")
+    print("reference: the GC refreshes each game every ~47s (median), p90 67s.")
+    if median > 120:
+        print("=> GetRealtimeStats is materially fresher. Worth switching the feed.")
+    elif median > 20:
+        print("=> GetRealtimeStats leads the GC by less than one GC refresh interval.")
+        print("   Polling it would cut our state staleness from ~47s toward a few seconds.")
     else:
-        print("=> Inconclusive. Re-run across more games.")
+        print("=> Same cadence. GetRealtimeStats buys nothing; the GC feed is already current.")
     return 0
 
 
