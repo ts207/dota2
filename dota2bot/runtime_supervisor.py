@@ -273,10 +273,6 @@ def run_runtime_command(*, action: str, logs_root: Path = Path("logs"), wait_sec
             # Nothing is cycling. That is a failure only if we believe the bot
             # is supposed to be up; a fully stopped bot is off, not unhealthy.
             healthy = not any_running
-        if any(row.get("orphan_pids") for row in statuses):
-            # A loop running outside the supervisor cannot be stopped or
-            # restarted by it, and may be double-writing the ledgers.
-            healthy = False
         return {
             "action": action,
             "processes": statuses,
@@ -309,10 +305,8 @@ def format_runtime_result(result: dict[str, Any], *, output_format: str = "json"
     lines = [f"runtime {result.get('action')}"]
     for row in rows:
         state = "running" if row.get("running") else "stopped"
-        lines.append(f"{row.get('name')}: {state} pid={row.get('pid')}")
-        orphans = row.get("orphan_pids") or []
-        if orphans:
-            lines.append(f"  ! untracked pid(s) {', '.join(str(p) for p in orphans)} running this loop")
+        owner = " (systemd)" if row.get("external_pids") else ""
+        lines.append(f"{row.get('name')}: {state}{owner} pid={row.get('pid')}")
         if row.get("error"):
             lines.append(f"  ! {row['error']}")
     health = result.get("data_health")
@@ -333,18 +327,19 @@ def format_runtime_result(result: dict[str, Any], *, output_format: str = "json"
 
 def _start(process: RuntimeProcess, logs_root: Path) -> dict[str, Any]:
     current = _status(process, logs_root)
-    if current["running"]:
-        current["changed"] = False
-        return current
-    if current["orphan_pids"]:
-        # Already running outside the supervisor. Starting a second copy would
+    if current["external_pids"]:
+        # Already running under systemd. Starting a second copy would
         # double-write every log and silently duplicate paper decisions.
+        # Checked before `running`, which is also true in this case.
         current["changed"] = False
         current["error"] = (
             f"{process.name} is already running as pid(s) "
-            f"{', '.join(str(p) for p in current['orphan_pids'])} "
-            "outside the supervisor; refusing to start a second copy"
+            f"{', '.join(str(p) for p in current['external_pids'])} "
+            "outside the supervisor (systemd); refusing to start a second copy"
         )
+        return current
+    if current["running"]:
+        current["changed"] = False
         return current
     log_path = logs_root / process.log_file
     with log_path.open("ab") as log_fh:
@@ -382,12 +377,16 @@ def _stop(process: RuntimeProcess, logs_root: Path, *, wait_sec: float) -> dict[
 
 def _status(process: RuntimeProcess, logs_root: Path) -> dict[str, Any]:
     pid = _read_pid(process, logs_root)
-    running = bool(pid is not None and _is_running(pid, process))
+    owned = bool(pid is not None and _is_running(pid, process))
+    external = _external_pids(process, exclude=pid if owned else None)
     return {
         "name": process.name,
-        "pid": pid,
-        "running": running,
-        "orphan_pids": _orphan_pids(process, exclude=pid if running else None),
+        "pid": pid if owned else (external[0] if external else None),
+        # systemd owns these loops, so a process we did not start is still a
+        # running process. Reporting it as "stopped" is how a pid file that
+        # nobody maintains turns into a fake outage.
+        "running": owned or bool(external),
+        "external_pids": external,
         "pid_file": str(_pid_path(process, logs_root)),
         "log_file": str(logs_root / process.log_file),
         "args": list(process.args),
@@ -436,14 +435,19 @@ def _pid_matches(pid: int, process: RuntimeProcess) -> bool:
     if cmdline is None:
         # No procfs: fall back to bare liveness rather than refusing to run.
         return _pid_alive(pid)
-    return _identity_token(process) in cmdline
+    # The systemd units invoke the GC daemon by absolute path, while the token
+    # is its basename, so compare both forms.
+    tokens = set(cmdline) | {Path(arg).name for arg in cmdline}
+    return _identity_token(process) in tokens
 
 
-def _orphan_pids(process: RuntimeProcess, *, exclude: int | None) -> list[int]:
+def _external_pids(process: RuntimeProcess, *, exclude: int | None) -> list[int]:
     """Live processes running this loop that the pid file does not account for.
 
-    A loop started outside the supervisor is invisible to `_read_pid`, so
-    `_start` would happily launch a second copy alongside it.
+    The loops are owned by systemd user units, so this is the normal case, not
+    an error. It matters for two reasons: `status` must report such a loop as
+    running rather than stopped, and `start` must not launch a second copy
+    beside it.
     """
     proc_root = Path("/proc")
     if not proc_root.is_dir():

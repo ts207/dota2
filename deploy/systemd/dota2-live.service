@@ -1,0 +1,31 @@
+[Unit]
+Description=Dota2 Bot – Live Logger (Polymarket books + Game Coordinator state)
+After=network-online.target dota2-gc.service
+Wants=network-online.target
+# The GC daemon is the game-state source. Without it the logger polls order
+# books with no idea what is happening in the games -- the 07-05 outage.
+Requires=dota2-gc.service
+# A unit that cannot start must land in `failed`, not hammer forever.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/tstuv/dota2
+EnvironmentFile=/home/tstuv/dota2/.env
+ExecStart=/home/tstuv/dota2/.venv/bin/python -m dota2bot live-log \
+    --discover-dota \
+    --logs-root logs \
+    --interval-sec 5 \
+    --flush-interval-sec 60
+Restart=on-failure
+RestartSec=15
+# Guard against memory leaks: restart if RSS exceeds 1.5 GB
+MemoryMax=1500M
+OOMPolicy=stop
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dota2-live
+
+[Install]
+WantedBy=default.target

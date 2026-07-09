@@ -1,6 +1,6 @@
 {
   "executable_path": "datasets/clean_executable_backtest_dataset/clean_backtest_side_snapshots.parquet",
-  "frozen_at_ns": 1783578585852307719,
+  "frozen_at_ns": 1783602267647226149,
   "model_version": "winprob_evfilter_paper_v1_mapequiv_ask20_50_e05_gt900_mom100nonneg",
   "models": {
     "market_gettoplive_logistic": {

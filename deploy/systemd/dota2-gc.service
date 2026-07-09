@@ -1,0 +1,24 @@
+[Unit]
+Description=Dota2 Bot – Game Coordinator Daemon (live game state, no Web API key)
+After=network-online.target
+Wants=network-online.target
+# A unit that cannot start must land in `failed`, not hammer forever. The paper
+# logger restarted 231 times on a bad flag and nothing noticed.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/tstuv/dota2
+EnvironmentFile=/home/tstuv/dota2/.env
+ExecStart=/home/tstuv/dota2/.venv/bin/python /home/tstuv/dota2/dota2bot/gc_daemon.py
+Restart=on-failure
+RestartSec=15
+MemoryMax=500M
+OOMPolicy=stop
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dota2-gc
+
+[Install]
+WantedBy=default.target

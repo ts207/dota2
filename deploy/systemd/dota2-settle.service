@@ -1,0 +1,25 @@
+[Unit]
+Description=Dota2 Bot – Settle Live Side Snapshots (outcome join loop)
+After=dota2-live.service
+Wants=dota2-live.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/tstuv/dota2
+EnvironmentFile=/home/tstuv/dota2/.env
+ExecStart=/home/tstuv/dota2/.venv/bin/python -m dota2bot settle-live \
+    --logs-root logs \
+    --loop \
+    --interval-sec 120
+Restart=on-failure
+RestartSec=30
+MemoryMax=500M
+OOMPolicy=stop
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dota2-settle
+
+[Install]
+WantedBy=default.target

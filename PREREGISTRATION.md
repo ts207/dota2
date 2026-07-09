@@ -41,8 +41,22 @@ Active frozen artifact for this window:
 
 - model version: `winprob_evfilter_paper_v1_mapequiv_ask20_50_e05_gt900_mom100nonneg`;
 - artifact directory: `models/market_anchor/winprob_evfilter_paper_v1_mapequiv_ask20_50_e05_gt900_mom100nonneg`;
-- `frozen_at_ns`: `1783578585852307719`;
+- `frozen_at_ns`: `1783602267647226149` (2026-07-09T13:04:27.647226Z);
 - tower-state schema: `decoded_top_live_lane_towers_v1`.
+
+`frozen_at_ns` was moved forward from `1783578585852307719` to the first live
+snapshot that satisfies every condition in "Frozen Inputs" above — that is, the
+first row written after the repaired live logger came up carrying `league_id`,
+`market_scope`, `label_market_bucket`, and a decoded `tower_state`. Four rows
+collected between the original freeze and that instant came from the pre-fix
+process, carried a null `label_market_bucket`, and had already produced 40
+decision rows; that ledger was moved to
+`logs/research_only/prefix_contaminated/` rather than pooled into the window.
+
+The re-freeze re-saved the existing fitted pipelines and did **not** refit them:
+the coefficients of all three models are bit-identical across the re-save.
+
+Window opens: **2026-07-09T13:04:27.647226Z**.
 
 Any change to features, model artifacts, thresholds, strategy specs,
 eligibility rules, market-binding rules, map-number derivation, or settlement

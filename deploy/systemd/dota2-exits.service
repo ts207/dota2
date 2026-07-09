@@ -1,0 +1,27 @@
+[Unit]
+Description=Dota2 Bot – Paper Exit Logger (exit-rule shadow ledger)
+After=dota2-positions.service
+Wants=dota2-positions.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/tstuv/dota2
+EnvironmentFile=/home/tstuv/dota2/.env
+ExecStart=/home/tstuv/dota2/.venv/bin/python -m dota2bot paper-exit-log \
+    --logs-root logs \
+    --input-name paper_positions \
+    --output-name paper_exit_decisions_late_mom100_neg_bid70 \
+    --loop \
+    --interval-sec 300
+Restart=on-failure
+RestartSec=30
+MemoryMax=1000M
+OOMPolicy=stop
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dota2-exits
+
+[Install]
+WantedBy=default.target
