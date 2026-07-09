@@ -123,12 +123,26 @@ window** (2026-06-23 to 2026-07-05) and from the live validation window. Roughly
 3,400 matches over ~266 days.
 
 **Why this rule and not the model.** `side_kill_mom` needs only kills, game time
-and price. Kill counts reconcile *exactly* between OpenDota's `kills_log` and
-the GC feed. Net worth does not: OpenDota's `radiant_gold_adv` correlates 0.983
-with the GC's `radiant_lead` but carries a median absolute difference of 887
-gold. A rule thresholded on kills is immune to that; one thresholded on net
-worth is not. The winprob model depends on net worth and is not testable this
-way.
+and price. Net worth is far noisier across feeds: OpenDota's `radiant_gold_adv`
+correlates 0.983 with the GC's `radiant_lead` but carries a median absolute
+difference of **887 gold**. A rule thresholded on kills tolerates that; one
+thresholded on net worth does not. The winprob model depends on net worth and is
+not testable this way.
+
+**Correction, recorded before any outcome was computed.** An earlier draft of
+this section claimed kill counts reconcile *exactly*. That was inferred from a
+single match. Measured across 300 cached matches, OpenDota's `kills_log`
+reconstructs the final team score exactly on 152 of them, with a **median
+difference of 0** and a mean of **-0.25** (radiant) / **-0.22** (dire), range
+-3..+5. A handful of hero deaths carry no player killer and never enter
+`kills_log`.
+
+This matters because `side_kill_mom >= 1` is a threshold. A kill missing from a
+trailing 100s window demotes a true signal snapshot into the control arm. That
+is misclassification **toward the null**: it can only attenuate the measured
+H1 difference, never manufacture one. The test therefore remains valid and is,
+if anything, conservative. No change is made to H1, H2, the estimator, the
+sample, or the stopping rule.
 
 **Primary hypothesis (H1), one-sided.** Among snapshots with `book_best_ask` in
 `[0.50, 0.80]`, `game_time_sec > 600`, and a fresh source,
