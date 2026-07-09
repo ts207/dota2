@@ -1,4 +1,14 @@
-"""The single pre-registered analysis pass. See PREREGISTRATION.md.
+"""VOIDED exact historical 100s kill-momentum analysis.
+
+This script is retained for audit only. Do not run it as evidence for or
+against the live 100-second kill-momentum rule. Its input dataset was built with
+lookahead by aligning Polymarket wall-clock prices to OpenDota `start_time`,
+which is not clean game-clock zero.
+
+See HISTORICAL_KILL_MOMENTUM_VERDICT.md.
+
+Original intent:
+The single pre-registered analysis pass. See PREREGISTRATION.md.
 
 H1 (primary, one-sided): among snapshots with book_best_ask in [0.50, 0.80],
 game_time_sec > 600 and a defined side_kill_mom,
@@ -28,6 +38,10 @@ ASK_LO, ASK_HI = 0.50, 0.80
 MIN_GAME_TIME = 600
 N_BOOT = 4000
 RNG = np.random.default_rng(20260709)
+VOID_MESSAGE = (
+    "VOIDED: exact historical 100s kill-momentum analysis has lookahead. "
+    "See HISTORICAL_KILL_MOMENTUM_VERDICT.md."
+)
 
 
 def _first_per_exposure(df: pd.DataFrame) -> pd.DataFrame:
@@ -50,6 +64,7 @@ def _matched_difference(sig: pd.DataFrame, ctl: pd.DataFrame, edges: np.ndarray)
 
 
 def main() -> None:
+    raise SystemExit(VOID_MESSAGE)
     snaps = pd.read_parquet(HIST / "snapshots.parquet")
     print(f"snapshots {len(snaps)}  matches {snaps.match_id.nunique()}  days {snaps.day.nunique()}")
 

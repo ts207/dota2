@@ -111,72 +111,48 @@ Buying favourites blindly loses. The kill condition separates by +0.156, day-
 clustered 95% CI `[-0.134, +0.338]`, `P(<=0) = 0.114`. Underpowered: the unit of
 inference is the **day** (6), not the trade (31).
 
-## Historical Validation Of The Kill-Momentum Rule
+## Historical Kill-Momentum Status
 
-The live window needs ~14-16 more collection days. A disjoint historical sample
-can answer the same question sooner. This section is committed **before any
-historical data is fetched or inspected.**
+The exact historical test of the 100-second kill-momentum rule is **VOID**. It
+is not positive evidence and not negative evidence.
 
-**Sample.** Polymarket "Game N winner" markets joined to OpenDota pro matches,
-`2025-09-24` to `2026-06-17`. This interval is **disjoint from the pilot
-window** (2026-06-23 to 2026-07-05) and from the live validation window. Roughly
-3,400 matches over ~266 days.
+The withdrawn test compared Polymarket price at wall-clock time `T` against Dota
+features indexed by `price_timestamp - OpenDota start_time`. That alignment is
+contaminated because OpenDota `start_time` appears to be draft/lobby time, while
+`kills_log`, `radiant_gold_adv`, and `duration` are on actual game clock. The
+script therefore matched earlier market prices against later in-game state.
+That is lookahead.
 
-**Why this rule and not the model.** `side_kill_mom` needs only kills, game time
-and price. Net worth is far noisier across feeds: OpenDota's `radiant_gold_adv`
-correlates 0.983 with the GC's `radiant_lead` but carries a median absolute
-difference of **887 gold**. A rule thresholded on kills tolerates that; one
-thresholded on net worth does not. The winprob model depends on net worth and is
-not testable this way.
+The reported H1 result (`+0.1923`, 97.5% one-sided lower bound `+0.1795`,
+`P(<=0)=0.0000`) is fake. It was voided because sanity checks were impossible
+to reconcile with a liquid market: the ahead-on-net-worth tertile won roughly
+93% while priced around 0.65. The run proved timing contamination, not an edge.
 
-**Correction, recorded before any outcome was computed.** An earlier draft of
-this section claimed kill counts reconcile *exactly*. That was inferred from a
-single match. Measured across 300 cached matches, OpenDota's `kills_log`
-reconstructs the final team score exactly on 152 of them, with a **median
-difference of 0** and a mean of **-0.25** (radiant) / **-0.22** (dire), range
--3..+5. A handful of hero deaths carry no player killer and never enter
-`kills_log`.
+STRATZ did not rescue the test. The proposed horn estimate,
+`endDateTime - durationSeconds`, was not independent: STRATZ returned
+`endDateTime = startDateTime + durationSeconds`, making it a derived field from
+the same start-time family.
 
-This matters because `side_kill_mom >= 1` is a threshold. A kill missing from a
-trailing 100s window demotes a true signal snapshot into the control arm. That
-is misclassification **toward the null**: it can only attenuate the measured
-H1 difference, never manufacture one. The test therefore remains valid and is,
-if anything, conservative. No change is made to H1, H2, the estimator, the
-sample, or the stopping rule.
+Do **not** estimate per-match draft offset from Polymarket prices and then test
+whether game events beat those prices. That uses price to align the feature
+clock and then reuses price as the benchmark, which is circular in the direction
+that manufactures an edge.
 
-**Primary hypothesis (H1), one-sided.** Among snapshots with `book_best_ask` in
-`[0.50, 0.80]`, `game_time_sec > 600`, and a fresh source,
-`P(win | side_kill_mom >= 1) > P(win | side_kill_mom < 1)`.
+No result from `logs/research_only/historical/` may be cited for or against the
+100-second kill-momentum rule. A fixed exact historical test is allowed only if
+a true, non-price, wall-clock game-horn timestamp becomes available.
 
-**Estimator.** Win-rate difference between arms, matched within ask deciles.
-Confidence interval by bootstrap clustered on **calendar day**. The matched
-contrast is chosen because `prices-history` returns a single price, with no bid,
-ask or size: both arms are then priced identically and the contrast is
-independent of the unobserved spread. No PnL is claimed from historical data.
+The live validation window is unaffected. It reads `game_time` from the live GC
+snapshot itself and does not rely on OpenDota historical `start_time`. The live
+paper window remains the sole confirmatory path for
+`paper_gettoplive_kill_mom_favorite_hold_v2`.
 
-**Secondary hypothesis (H2), one-sided, directional.** Among `side_kill_mom >= 1`
-signals, the edge is **decreasing in `side_nw`** (net-worth lead). Tested as the
-sign of the slope of win-rate on `side_nw` tertile, day-clustered.
-
-H2 is stated because the pilot showed edge +0.219 / +0.108 / -0.042 across
-behind / even / ahead tertiles. That is **eleven trades in the top bucket**,
-found by slicing 31 trades three ways. It is recorded here as a hypothesis
-precisely so it cannot later be presented as a finding. H2 does not gate
-promotion and cannot promote a strategy on its own.
-
-**Stopping and multiplicity.** Two hypotheses, both one-sided, both fixed above.
-Wilson / bootstrap bounds at 97.5%. The dataset is built and frozen before any
-outcome is computed. Exactly one analysis pass is run. Any subsequent slice is
-exploratory and must be labelled as such.
-
-**What a pass means.** H1 passing on the historical sample is *supporting*
-evidence, not promotion. Promotion still requires the live forward window to
-meet its own gates. Historical data cannot demonstrate executability: it has no
-book, no spread, no size, and no `executable_snapshot`.
-
-**What a failure means.** If H1 fails on ~266 days, the kill-momentum rule is
-dead and the live window should be closed early rather than run for another
-three weeks.
+The only salvageable historical work is a weaker, explicitly research-only
+sanity check: use a broad kill-dominance window such as 10 minutes, add a large
+safety lag, and test whether broad kill dominance predicts wins beyond price. A
+pass would only make the broad idea plausible. A failure across a large sample
+would be negative context for the live rule, but still would not be the exact
+100-second test.
 
 ## What Changed In The Artifact
 
@@ -391,18 +367,16 @@ win 93% of the time.
 every map of a series in 99.9% of 1,160 multi-map series -- it is the scheduled
 series start. STRATZ requires a token.
 
-**Status of H1 going forward.** The hypothesis, sample, estimator, arms and
-stopping rule are unchanged; only the time axis was wrong. But the analyst has
-now seen a (contaminated) outcome. Any corrected re-run is therefore recorded as
-**confirmatory with disclosure**, not blind confirmatory, and this amendment is
-committed before the corrected run is written. The live validation window is
-unaffected: it derives `game_time` from the GC's own `game_time` field and never
-used `start_time`.
+**Status of H1 going forward.** Superseded by the second 2026-07-10 amendment
+below. A corrected exact historical re-run is not admissible unless a true
+non-price wall-clock game-horn timestamp becomes available. The live validation
+window is unaffected: it derives `game_time` from the GC's own `game_time` field
+and never used `start_time`.
 
-**Leakage direction, for whichever fix is chosen.** If the horn estimate is
-*later* than the true horn, computed game time is *earlier* than true, so every
-feature is read from the strict past. That is safe and merely attenuating. If it
-is earlier, features read the future. Any fix must therefore bias the horn late.
+**Leakage direction.** If a future source supplies a true independent horn
+timestamp, the alignment can be revisited. Without that source, any synthetic
+horn estimate is either too imprecise for a 100-second feature window or derived
+from price, which is circular.
 
 ## Amendment, 2026-07-10 (second): the horn cannot be recovered
 

@@ -1,4 +1,15 @@
-"""Assemble minute-level snapshots for the pre-registered kill-momentum test.
+"""VOIDED exact historical 100s kill-momentum snapshot builder.
+
+This script is retained for audit only. Do not run it to create evidence for or
+against the live 100-second kill-momentum rule. It derives game time from
+`price_tick - OpenDota start_time`; OpenDota `start_time` is draft/lobby time,
+while kills and gold are game-clock features, so the alignment reads future
+game state against earlier prices.
+
+See HISTORICAL_KILL_MOMENTUM_VERDICT.md.
+
+Original intent:
+Assemble minute-level snapshots for the pre-registered kill-momentum test.
 
 For every joined match, emit one row per (side, price tick) with:
 
@@ -31,6 +42,10 @@ import pandas as pd
 
 HIST = Path("logs/research_only/historical")
 OUT = HIST / "snapshots.parquet"
+VOID_MESSAGE = (
+    "VOIDED: exact historical 100s kill-momentum cannot be rebuilt from "
+    "OpenDota start_time. See HISTORICAL_KILL_MOMENTUM_VERDICT.md."
+)
 
 KILL_WINDOW_SEC = 100
 LOOKBACK_SLACK_FACTOR = 2.0  # matches dota2bot.side_features
@@ -147,6 +162,7 @@ def _radiant_leg(outcome_a: str, outcome_b: str, radiant: str, dire: str) -> str
 
 
 def main() -> None:
+    raise SystemExit(VOID_MESSAGE)
     joined = pd.read_parquet(HIST / "joined_markets.parquet")
     rows: list[dict] = []
     used = skipped = 0

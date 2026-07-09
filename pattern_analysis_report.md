@@ -1,5 +1,11 @@
 # Pattern Discovery Dataset Analysis
 
+**Status: research-only historical artifact.** This report can suggest broad
+state/outcome patterns, but it does not validate the exact 100-second
+kill-momentum live rule. Historical exact-window tests need a true non-price
+game-horn timestamp; OpenDota `start_time` is not sufficient. See
+`PREREGISTRATION.md` and `HISTORICAL_KILL_MOMENTUM_VERDICT.md`.
+
 This dataset is useful for state/outcome pattern discovery. It is not an executable ROI dataset; any rule here still needs validation on the clean executable backtest dataset with book prices.
 
 ## Cleaning

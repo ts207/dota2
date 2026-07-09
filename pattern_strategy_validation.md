@@ -1,5 +1,12 @@
 # Pattern Strategy Validation
 
+**Status: research-only historical artifact.** Do not use this report as
+evidence for or against the exact 100-second kill-momentum live rule. The later
+historical 100-second test was voided because OpenDota `start_time` is not a
+clean game-horn timestamp, so wall-clock prices were aligned against future
+game-clock features. See `PREREGISTRATION.md` and
+`HISTORICAL_KILL_MOMENTUM_VERDICT.md`.
+
 Method: mine rule-level state signals on the pattern-discovery dataset, then validate the same rules on the executable dataset by buying the predicted side at `book_best_ask`. Validation is first qualifying trade per `match_id` and `label_market_bucket` to avoid row-repeat inflation.
 
 ## Discovery Scores
