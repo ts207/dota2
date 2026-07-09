@@ -252,6 +252,7 @@ def test_bo3_map3_series_moneyline_binds_as_decider_equivalent():
     assert markets.loc[0, "match_id"] == "8863187227"
     assert markets.loc[0, "market_scope"] == SERIES_DECIDER_EQUIVALENT
     assert markets.loc[0, "parsed_series_length"] == 3
+    assert markets.loc[0, "label_market_bucket"] == "MATCH_WINNER_GAME3_PROXY"
 
 
 def test_series_moneyline_only_binds_on_deciding_map():
@@ -285,6 +286,61 @@ def test_series_moneyline_only_binds_on_deciding_map():
     assert bo5_map5["market_scope"] == SERIES_DECIDER_EQUIVALENT
 
 
+# The exact categories the shipped bundle one-hot encoded at training time.
+# `label_market_bucket` is a model feature: an unrecognised string encodes to
+# all zeros, and a missing one is imputed to the training mode. Either way the
+# model silently loses the feature, so these strings are a contract.
+TRAINED_MARKET_BUCKETS = {"MAP_WINNER", "MATCH_WINNER_BO1", "MATCH_WINNER_GAME3_PROXY"}
+
+
+def test_bound_markets_always_carry_a_label_market_bucket():
+    """Every binding classification must name a bucket; NULL is what broke live."""
+    bo1 = _classify_market_for_live_map(
+        {"market_name": "Dota 2: PARIVISION vs OG (BO1) - BLAST Slam Group Stage", "market_type": "moneyline"},
+        1,
+    )
+    bo3_decider = _classify_market_for_live_map(
+        {"market_name": "Dota 2: Team Slayers vs Black Crows (BO3) - EWC Qualifier", "market_type": "moneyline"},
+        3,
+    )
+    explicit_map = _classify_market_for_live_map(
+        {"market_name": "Dota 2: Team Falcons vs Team Liquid - Map 2 Winner", "market_type": "map_winner"},
+        2,
+    )
+
+    assert bo1["bind"] is True
+    assert bo1["label_market_bucket"] == "MATCH_WINNER_BO1"
+    assert bo3_decider["bind"] is True
+    assert bo3_decider["label_market_bucket"] == "MATCH_WINNER_GAME3_PROXY"
+    assert explicit_map["bind"] is True
+    assert explicit_map["label_market_bucket"] == "MAP_WINNER"
+
+    for result in (bo1, bo3_decider, explicit_map):
+        assert result["label_market_bucket"] in TRAINED_MARKET_BUCKETS
+
+
+def test_bo5_decider_is_not_mislabelled_as_a_bo3_proxy():
+    """Training never saw a Bo5 decider. Naming it GAME3 would lie to the model."""
+    bo5 = _classify_market_for_live_map(
+        {"market_name": "Dota 2: OG vs Grind Back (BO5) - TI SEA Qualifier", "market_type": "moneyline"},
+        5,
+    )
+
+    assert bo5["bind"] is True
+    assert bo5["label_market_bucket"] == "MATCH_WINNER_GAME5_PROXY"
+    assert bo5["label_market_bucket"] not in TRAINED_MARKET_BUCKETS
+
+
+def test_non_binding_classifications_leave_the_bucket_unset():
+    rejected = _classify_market_for_live_map(
+        {"market_name": "Dota 2: Rune Eaters vs MODUS (BO3) - TI EU Qualifier", "market_type": "moneyline"},
+        2,
+    )
+
+    assert rejected["bind"] is False
+    assert rejected["label_market_bucket"] is None
+
+
 def test_explicit_game_winner_binds_only_matching_live_game():
     game2 = {
         "market_name": "Dota 2: Rune Eaters vs MODUS - Game 2 Winner",
@@ -295,6 +351,25 @@ def test_explicit_game_winner_binds_only_matching_live_game():
     wrong = _classify_market_for_live_map(game2, 3)
     assert wrong["bind"] is False
     assert wrong["reason"] == "wrong_game_number"
+
+
+def test_explicit_game4_requires_series_context_that_supports_it():
+    game4 = {
+        "market_name": "Dota 2: OG vs Grind Back - Game 4 Winner",
+        "market_type": "child_moneyline",
+    }
+
+    unknown = _classify_market_for_live_map(game4, 4)
+    assert unknown["bind"] is False
+    assert unknown["reason"] == "unknown_series_length_for_game4"
+
+    bo3 = _classify_market_for_live_map(game4, 4, series_length_hint=3)
+    assert bo3["bind"] is False
+    assert bo3["reason"] == "impossible_game_number"
+
+    bo5 = _classify_market_for_live_map(game4, 4, series_length_hint=5)
+    assert bo5["bind"] is True
+    assert bo5["market_scope"] == MAP_WINNER_EXPLICIT
 
 
 def test_live_filter_keeps_only_games_matching_polymarket_markets():

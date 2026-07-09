@@ -13,9 +13,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+# Ensure all background trading loops run at the lowest possible CPU priority
+# so they never cause frame drops or stuttering when gaming on this machine.
+try:
+    os.nice(19)
+except AttributeError:
+    pass
+
 from .paper_strategy_logger import DEFAULT_MODEL_ARTIFACT_DIR, validate_paper_model_artifact
 from .paper_exit_logger import DEFAULT_OUTPUT_NAME as DEFAULT_EXIT_OUTPUT_NAME
 from .strategy_contract import ACTIVE_PAPER_DECISIONS_NAME, ACTIVE_SETTLED_PAPER_DECISIONS_NAME
+
+
+#: A live table that has not gained a row in this long, while the bot claims to
+#: be running, means the pipeline is stalled even though every process is up.
+#: The Steam key was revoked on 07-05; nothing noticed until 07-09 because
+#: liveness was the only thing being checked.
+DATA_STALE_AFTER_SEC = 30 * 60.0
 
 
 @dataclass(frozen=True)
@@ -115,7 +129,7 @@ def runtime_processes(logs_root: Path) -> tuple[RuntimeProcess, ...]:
                 "--output-name",
                 "paper_positions",
                 "--mode",
-                "rebuild",
+                "append",
                 "--loop",
                 "--interval-sec",
                 "300",
@@ -141,14 +155,134 @@ def runtime_processes(logs_root: Path) -> tuple[RuntimeProcess, ...]:
                 "300",
             ),
         ),
+        RuntimeProcess(
+            name="gc-daemon",
+            pid_file="gc_daemon.pid",
+            log_file="gc_daemon.out",
+            args=(
+                sys.executable,
+                "/home/tstuv/dota2/dota2bot/gc_daemon.py",
+            ),
+        ),
     )
+
+
+def _newest_part(directory: Path) -> Path | None:
+    if not directory.is_dir():
+        return None
+    parts = list(directory.glob("*.parquet"))
+    return max(parts, key=lambda p: p.stat().st_mtime) if parts else None
+
+
+def _latest_health_row(logs_root: Path) -> dict[str, Any] | None:
+    """Newest row of live_health, read from the newest part file only.
+
+    live_health is hundreds of megabytes; globbing the whole directory to find
+    one row would make `runtime status` unusable.
+    """
+    part = _newest_part(logs_root / "live_health")
+    if part is None:
+        return None
+    try:
+        import duckdb
+
+        row = duckdb.connect().execute(
+            f"SELECT * FROM read_parquet('{part}') ORDER BY received_at_ns DESC LIMIT 1"
+        ).fetchdf()
+    except Exception:  # noqa: BLE001 - a broken health log is itself a stall signal
+        return None
+    return None if row.empty else row.iloc[0].to_dict()
+
+
+def data_health(logs_root: Path, *, stale_after_sec: float = DATA_STALE_AFTER_SEC) -> dict[str, Any]:
+    """Is the pipeline actually moving data, regardless of process liveness?
+
+    A running process that writes nothing is the failure mode that hid the
+    outage for four days, so it must not read as healthy. Liveness is checked
+    from live_health's contents rather than file mtimes, because parquet writes
+    are buffered and mtimes are lumpy.
+    """
+    now = time.time()
+    part = _newest_part(logs_root / "live_health")
+    cycle_age = None if part is None else round(now - part.stat().st_mtime, 1)
+    logger_cycling = cycle_age is not None and cycle_age <= stale_after_sec
+
+    row = _latest_health_row(logs_root)
+    fetched_games = _num(row.get("fetched_games")) if row else None
+    market_rows = _num(row.get("market_side_rows")) if row else None
+    source_ok = row.get("game_source_ok") if row else None
+    source_error = row.get("source_error") if row else None
+
+    # Polling markets while fetching zero games is the exact 403 signature: we
+    # are watching the order book with no idea what is happening in the games.
+    blind = bool(
+        logger_cycling
+        and fetched_games is not None
+        and market_rows is not None
+        and fetched_games == 0
+        and market_rows > 0
+    )
+
+    reasons: list[str] = []
+    if not logger_cycling:
+        age_txt = "never" if cycle_age is None else f"{cycle_age / 60:.0f}m ago"
+        reasons.append(f"live_health last written {age_txt}: the live logger is not cycling")
+    if blind:
+        reasons.append(
+            "polling markets but fetched_games == 0: the game-state source is down"
+            + (f" ({source_error})" if source_error else "")
+        )
+    if source_ok is False and source_error:
+        reasons.append(f"game source reported an error: {source_error}")
+
+    return {
+        "healthy": not reasons,
+        "logger_cycling": logger_cycling,
+        "blind_to_game_state": blind,
+        "live_health_age_sec": cycle_age,
+        "fetched_games": fetched_games,
+        "market_side_rows": market_rows,
+        "source_error": source_error,
+        "stale_after_sec": stale_after_sec,
+        "reasons": reasons,
+    }
+
+
+def _num(value: Any) -> float | None:
+    try:
+        if value is None:
+            return None
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if result != result else result  # drop NaN
 
 
 def run_runtime_command(*, action: str, logs_root: Path = Path("logs"), wait_sec: float = 2.0) -> dict[str, Any]:
     logs_root.mkdir(parents=True, exist_ok=True)
     processes = runtime_processes(logs_root)
     if action == "status":
-        return {"action": action, "processes": [_status(process, logs_root) for process in processes]}
+        statuses = [_status(process, logs_root) for process in processes]
+        health = data_health(logs_root)
+        any_running = any(row.get("running") for row in statuses)
+        if health["logger_cycling"]:
+            # The logger is alive and writing: judge it on whether it can see
+            # the games, not on whether a pid file happens to be current.
+            healthy = health["healthy"]
+        else:
+            # Nothing is cycling. That is a failure only if we believe the bot
+            # is supposed to be up; a fully stopped bot is off, not unhealthy.
+            healthy = not any_running
+        if any(row.get("orphan_pids") for row in statuses):
+            # A loop running outside the supervisor cannot be stopped or
+            # restarted by it, and may be double-writing the ledgers.
+            healthy = False
+        return {
+            "action": action,
+            "processes": statuses,
+            "data_health": health,
+            "healthy": healthy,
+        }
     if action == "start":
         artifact = validate_paper_model_artifact(artifact_dir=DEFAULT_MODEL_ARTIFACT_DIR)
         return {"action": action, "artifact": artifact, "processes": [_start(process, logs_root) for process in processes]}
@@ -176,6 +310,24 @@ def format_runtime_result(result: dict[str, Any], *, output_format: str = "json"
     for row in rows:
         state = "running" if row.get("running") else "stopped"
         lines.append(f"{row.get('name')}: {state} pid={row.get('pid')}")
+        orphans = row.get("orphan_pids") or []
+        if orphans:
+            lines.append(f"  ! untracked pid(s) {', '.join(str(p) for p in orphans)} running this loop")
+        if row.get("error"):
+            lines.append(f"  ! {row['error']}")
+    health = result.get("data_health")
+    if health:
+        lines.append("")
+        lines.append("data health: " + ("OK" if health["healthy"] else "STALLED"))
+        age = health.get("live_health_age_sec")
+        age_txt = "never" if age is None else f"{age / 60:.1f}m ago"
+        lines.append(f"  live_health last written: {age_txt}")
+        lines.append(
+            f"  fetched_games={health.get('fetched_games')} "
+            f"market_side_rows={health.get('market_side_rows')}"
+        )
+        for reason in health["reasons"]:
+            lines.append(f"  ! {reason}")
     return "\n".join(lines)
 
 
@@ -183,6 +335,16 @@ def _start(process: RuntimeProcess, logs_root: Path) -> dict[str, Any]:
     current = _status(process, logs_root)
     if current["running"]:
         current["changed"] = False
+        return current
+    if current["orphan_pids"]:
+        # Already running outside the supervisor. Starting a second copy would
+        # double-write every log and silently duplicate paper decisions.
+        current["changed"] = False
+        current["error"] = (
+            f"{process.name} is already running as pid(s) "
+            f"{', '.join(str(p) for p in current['orphan_pids'])} "
+            "outside the supervisor; refusing to start a second copy"
+        )
         return current
     log_path = logs_root / process.log_file
     with log_path.open("ab") as log_fh:
@@ -202,9 +364,7 @@ def _start(process: RuntimeProcess, logs_root: Path) -> dict[str, Any]:
 
 def _stop(process: RuntimeProcess, logs_root: Path, *, wait_sec: float) -> dict[str, Any]:
     pid = _read_pid(process, logs_root)
-    if pid is None:
-        return {"name": process.name, "pid": None, "running": False, "changed": False}
-    if not _is_running(pid):
+    if pid is None or not _is_running(pid, process):
         return {"name": process.name, "pid": pid, "running": False, "changed": False}
     try:
         os.killpg(pid, signal.SIGTERM)
@@ -212,20 +372,22 @@ def _stop(process: RuntimeProcess, logs_root: Path, *, wait_sec: float) -> dict[
         return {"name": process.name, "pid": pid, "running": False, "changed": False}
     deadline = time.monotonic() + wait_sec
     while time.monotonic() < deadline:
-        if not _is_running(pid):
+        if not _pid_alive(pid):
             return {"name": process.name, "pid": pid, "running": False, "changed": True}
         time.sleep(0.1)
-    if _is_running(pid):
+    if _pid_alive(pid):
         os.killpg(pid, signal.SIGKILL)
-    return {"name": process.name, "pid": pid, "running": _is_running(pid), "changed": True}
+    return {"name": process.name, "pid": pid, "running": _pid_alive(pid), "changed": True}
 
 
 def _status(process: RuntimeProcess, logs_root: Path) -> dict[str, Any]:
     pid = _read_pid(process, logs_root)
+    running = bool(pid is not None and _is_running(pid, process))
     return {
         "name": process.name,
         "pid": pid,
-        "running": bool(pid is not None and _is_running(pid)),
+        "running": running,
+        "orphan_pids": _orphan_pids(process, exclude=pid if running else None),
         "pid_file": str(_pid_path(process, logs_root)),
         "log_file": str(logs_root / process.log_file),
         "args": list(process.args),
@@ -246,7 +408,59 @@ def _pid_path(process: RuntimeProcess, logs_root: Path) -> Path:
     return logs_root / process.pid_file
 
 
-def _is_running(pid: int) -> bool:
+def _identity_token(process: RuntimeProcess) -> str:
+    """The argv token that distinguishes this loop from its siblings.
+
+    `-m dota2bot live-log ...` -> "live-log"; a bare script -> its basename.
+    """
+    args = list(process.args)
+    if "-m" in args:
+        tail = args[args.index("-m") + 2 :]
+        for arg in tail:
+            if not arg.startswith("-"):
+                return arg
+    return Path(args[-1]).name
+
+
+def _proc_cmdline(pid: int) -> list[str] | None:
+    """argv of a live pid, or None if unreadable (dead, or no procfs)."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return None
+    return [part for part in raw.decode("utf-8", "replace").split("\0") if part]
+
+
+def _pid_matches(pid: int, process: RuntimeProcess) -> bool:
+    cmdline = _proc_cmdline(pid)
+    if cmdline is None:
+        # No procfs: fall back to bare liveness rather than refusing to run.
+        return _pid_alive(pid)
+    return _identity_token(process) in cmdline
+
+
+def _orphan_pids(process: RuntimeProcess, *, exclude: int | None) -> list[int]:
+    """Live processes running this loop that the pid file does not account for.
+
+    A loop started outside the supervisor is invisible to `_read_pid`, so
+    `_start` would happily launch a second copy alongside it.
+    """
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return []
+    found: list[int] = []
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == exclude or pid == os.getpid():
+            continue
+        if _pid_matches(pid, process):
+            found.append(pid)
+    return sorted(found)
+
+
+def _pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -254,3 +468,18 @@ def _is_running(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _is_running(pid: int, process: RuntimeProcess | None = None) -> bool:
+    """Liveness plus identity.
+
+    A bare `os.kill(pid, 0)` says "some process holds this pid", which after a
+    reboot or pid wraparound is a different program entirely. A stale pid file
+    then reports a dead loop as healthy -- the exact class of blind spot this
+    module exists to close.
+    """
+    if not _pid_alive(pid):
+        return False
+    if process is None:
+        return True
+    return _pid_matches(pid, process)

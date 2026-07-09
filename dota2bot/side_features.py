@@ -10,6 +10,57 @@ import pandas as pd
 
 RESEARCH_MIN_GAME_TIME_SEC = 600
 
+TOWER_STATE_SCHEMA = "decoded_top_live_lane_towers_v1"
+_SIDE_TOWER_ALIVE_MASK = 0x7FF
+
+
+def decode_top_live_tower_state(building_state: object) -> int | None:
+    """Convert a GetTopLiveGame/GC ``building_state`` into a tower alive mask.
+
+    Neither GetTopLiveGame nor the GC's CSourceTVGameSmall expose the standard
+    per-side ``tower_state`` bitmask. They expose per-lane progress bits:
+
+        side A: 0..2 top, 3..5 mid, 6..8 bot
+        side B: 16..18 top, 19..21 mid, 22..24 bot
+
+    The highest set bit in each 3-bit lane group is the deepest exposed tier:
+    0 => T1 alive, 1 => T1 down/T2 alive, 2 => T1+T2 down/T3 alive.
+
+    Bits beyond the lane towers are not treated as T4s. Those bits turn on
+    around base/rax states and produce false early T3/T4 signals when read as
+    the standard mask, so T4 bits are held alive until separately validated.
+    """
+    if building_state is None or pd.isna(building_state):
+        return None
+    try:
+        raw = int(building_state)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+    # proto3 scalars default to 0 when unset, and a live game never reports 0:
+    # even pre-horn the field is populated (every lane group reads 0b001, so
+    # the smallest observed value is 4784201). A literal 0 therefore means
+    # "absent", not "every lane tower has fallen".
+    if raw == 0:
+        return None
+
+    low_side = _decode_top_live_side_towers(raw & 0x1FF)
+    high_side = _decode_top_live_side_towers((raw >> 16) & 0x1FF)
+    return low_side | (high_side << 11)
+
+
+def _decode_top_live_side_towers(progress_bits: int) -> int:
+    alive = (1 << 9) | (1 << 10)  # T4 state is not decodable from this source.
+    for lane_base in (0, 3, 6):
+        group = (progress_bits >> lane_base) & 0b111
+        if group == 0:
+            destroyed_count = 3
+        else:
+            destroyed_count = max(i for i in range(3) if group & (1 << i))
+        for tier in range(destroyed_count, 3):
+            alive |= 1 << (lane_base + tier)
+    return alive & _SIDE_TOWER_ALIVE_MASK
+
 
 def bit_count(value: object, bits: Iterable[int]) -> float:
     if pd.isna(value):
@@ -25,7 +76,33 @@ def side_from_signed(series: pd.Series, threshold: float) -> pd.Series:
     )
 
 
-def add_time_delta(frame: pd.DataFrame, value_col: str, seconds: int, out_col: str) -> pd.DataFrame:
+LOOKBACK_SLACK_FACTOR = 2.0
+
+
+def add_time_delta(
+    frame: pd.DataFrame,
+    value_col: str,
+    seconds: int,
+    out_col: str,
+    *,
+    max_lookback_sec: float | None = None,
+) -> pd.DataFrame:
+    """Backward-looking change in ``value_col`` over roughly ``seconds``.
+
+    The reference snapshot is the newest one at or before ``t - seconds``.
+    GetTopLive/GC snapshots are sparse, so that reference can sit far further
+    back than requested: on live data the median actual lookback for a nominal
+    100s window is 120s, with a tail out to 781s. Left uncapped, a
+    "kills in the last 100s" trigger can silently mean "kills in the last 13
+    minutes".
+
+    Rows whose reference snapshot is older than ``max_lookback_sec`` yield NaN
+    rather than a quietly widened window. Default cap is twice the requested
+    window, which drops ~7% of otherwise-populated rows at 100s.
+    """
+    if max_lookback_sec is None:
+        max_lookback_sec = seconds * LOOKBACK_SLACK_FACTOR
+
     out = frame.copy()
     out[out_col] = np.nan
     key_cols = ["match_id", "received_at_ns", "game_time_sec"]
@@ -45,6 +122,9 @@ def add_time_delta(frame: pd.DataFrame, value_col: str, seconds: int, out_col: s
         values = sub[value_col].to_numpy(dtype=float)
         pos = np.searchsorted(times, times - seconds, side="right") - 1
         valid = pos >= 0
+        actual_lookback = np.full(len(sub), np.inf)
+        actual_lookback[valid] = times[valid] - times[pos[valid]]
+        valid &= actual_lookback <= max_lookback_sec
         deltas = np.full(len(sub), np.nan)
         deltas[valid] = values[valid] - values[pos[valid]]
         snap.loc[sub.index, out_col] = deltas
@@ -67,13 +147,23 @@ def add_base_state_features(rows: pd.DataFrame) -> pd.DataFrame:
         frame["tower_state"] = np.nan
     if "building_state" not in frame.columns:
         frame["building_state"] = np.nan
+    else:
+        missing_tower = frame["tower_state"].isna() & frame["building_state"].notna()
+        if missing_tower.any():
+            frame.loc[missing_tower, "tower_state"] = frame.loc[missing_tower, "building_state"].apply(
+                decode_top_live_tower_state
+            )
 
-    frame["nw_lead_clean"] = frame["radiant_lead"].fillna(frame["net_worth_diff"])
+    # Coerce to float to avoid object dtype issues with np.select
+    rad_lead = pd.to_numeric(frame.get("radiant_lead"), errors="coerce")
+    nw_diff = pd.to_numeric(frame.get("net_worth_diff"), errors="coerce")
+    frame["nw_lead_clean"] = rad_lead.fillna(nw_diff).fillna(0)
     frame["abs_nw_lead"] = frame["nw_lead_clean"].abs()
     frame["score_diff"] = frame["radiant_score"] - frame["dire_score"]
     frame["abs_score_diff"] = frame["score_diff"].abs()
     frame["total_kills"] = frame["radiant_score"] + frame["dire_score"]
     frame["nw_leader"] = side_from_signed(frame["nw_lead_clean"], 0.000001).replace("", "tied")
+    frame["is_radiant_nw_leader"] = frame["nw_leader"] == "radiant"
     frame["kill_leader"] = side_from_signed(frame["score_diff"], 0.000001).replace("", "tied")
     frame["leaders_agree"] = frame["nw_leader"] == frame["kill_leader"]
 

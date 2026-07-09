@@ -15,6 +15,7 @@ from dota2bot.paper_strategy_logger import (
     add_model_scores,
     load_paper_model_bundle,
     run_paper_log,
+    run_paper_log_loop,
     save_paper_model_bundle,
     score_paper_decisions,
     strategy_filter_mask,
@@ -68,8 +69,8 @@ def test_score_paper_decisions_logs_paper_validation_suite():
 def test_paper_specs_use_active_strategy_contract():
     assert PAPER_MODEL_SPECS == list(PAPER_MARKET_ANCHOR_SPECS)
     assert PAPER_DECISION_MODEL_SPECS == list(PAPER_DECISION_SPECS)
-    assert len(PAPER_MODEL_SPECS) == 3
-    assert len(PAPER_RULE_SPECS) == 4
+    assert len(PAPER_MODEL_SPECS) == 4
+    assert len(PAPER_RULE_SPECS) == 6
     assert PAPER_MODEL_SPECS[0].model_name == "winprob_logistic_evfilter"
     assert PAPER_MODEL_SPECS[0].entry_threshold == 0.05
     assert PAPER_MODEL_SPECS[0].score_kind == "win_prob_2c"
@@ -78,8 +79,11 @@ def test_paper_specs_use_active_strategy_contract():
     assert PAPER_MODEL_SPECS[0].max_ask == 0.50
     assert PAPER_MODEL_SPECS[0].min_game_time_sec == 900
     assert PAPER_MODEL_SPECS[0].min_side_mom_100 == 0.0
-    assert list(PAPER_MODEL_SPECS[1:2]) == list(BENCHMARK_MARKET_ANCHOR_SPECS)
-    assert list(PAPER_MODEL_SPECS[2:]) == list(CONTROL_MARKET_ANCHOR_SPECS)
+    assert list(PAPER_MODEL_SPECS[: len(ACTIVE_MARKET_ANCHOR_SPECS)]) == list(ACTIVE_MARKET_ANCHOR_SPECS)
+    assert list(
+        PAPER_MODEL_SPECS[len(ACTIVE_MARKET_ANCHOR_SPECS) : len(ACTIVE_MARKET_ANCHOR_SPECS) + len(BENCHMARK_MARKET_ANCHOR_SPECS)]
+    ) == list(BENCHMARK_MARKET_ANCHOR_SPECS)
+    assert list(PAPER_MODEL_SPECS[-len(CONTROL_MARKET_ANCHOR_SPECS) :]) == list(CONTROL_MARKET_ANCHOR_SPECS)
     assert BENCHMARK_MARKET_ANCHOR_SPECS[0].model_name == "market_gettoplive_logistic"
     rule = PAPER_RULE_SPECS[0]
     assert rule.model_name == "gettoplive_kill_mom_favorite_hold_rule"
@@ -335,7 +339,7 @@ def test_run_paper_log_respects_min_received_at_ns(tmp_path: Path, monkeypatch):
     )
     monkeypatch.setattr("dota2bot.paper_strategy_logger.load_paper_model_bundle", lambda **_: bundle)
 
-    result = run_paper_log(logs_root=tmp_path, min_received_at_ns=200)
+    result = run_paper_log(logs_root=tmp_path, artifact_dir=tmp_path / "artifact", min_received_at_ns=200)
     decisions = pd.read_parquet(next((tmp_path / "strategy_decisions").glob("*.parquet")))
 
     assert result["input_rows"] == 1
@@ -357,7 +361,7 @@ def test_run_paper_log_refuses_full_rescore_into_existing_ledger(tmp_path: Path,
     monkeypatch.setattr("dota2bot.paper_strategy_logger.load_paper_model_bundle", lambda **_: bundle)
 
     with pytest.raises(ValueError, match="refusing full paper-log rescore"):
-        run_paper_log(logs_root=tmp_path)
+        run_paper_log(logs_root=tmp_path, artifact_dir=tmp_path / "artifact")
 
 
 def test_force_full_rescore_dedupes_against_all_existing_parts(tmp_path: Path, monkeypatch):
@@ -371,8 +375,9 @@ def test_force_full_rescore_dedupes_against_all_existing_parts(tmp_path: Path, m
     )
     monkeypatch.setattr("dota2bot.paper_strategy_logger.load_paper_model_bundle", lambda **_: bundle)
 
-    first = run_paper_log(logs_root=tmp_path, force_full_rescore=True)
-    second = run_paper_log(logs_root=tmp_path, force_full_rescore=True)
+    artifact_dir = tmp_path / "artifact"
+    first = run_paper_log(logs_root=tmp_path, artifact_dir=artifact_dir, force_full_rescore=True)
+    second = run_paper_log(logs_root=tmp_path, artifact_dir=artifact_dir, force_full_rescore=True)
 
     assert first["written_rows"] == len(PAPER_DECISION_MODEL_SPECS)
     assert second["written_rows"] == 0
@@ -393,6 +398,8 @@ def test_save_and_load_paper_model_bundle_round_trips(tmp_path: Path):
     assert Path(result["manifest_path"]).exists()
     assert loaded.model_version == bundle.model_version
     assert loaded.specs == bundle.specs
+    manifest = json.loads(Path(result["manifest_path"]).read_text(encoding="utf-8"))
+    assert isinstance(manifest["frozen_at_ns"], int)
 
 
 def test_validate_paper_model_artifact_checks_manifest_contract(tmp_path: Path):
@@ -415,6 +422,81 @@ def test_validate_paper_model_artifact_checks_manifest_contract(tmp_path: Path):
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="model_version"):
         validate_paper_model_artifact(artifact_dir=artifact_dir)
+
+    save_paper_model_bundle(bundle, artifact_dir=artifact_dir)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.pop("frozen_at_ns", None)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="missing frozen_at_ns"):
+        validate_paper_model_artifact(artifact_dir=artifact_dir)
+
+
+def test_run_paper_log_refuses_rows_before_manifest_freeze(tmp_path: Path):
+    live_dir = tmp_path / "live_side_snapshots"
+    live_dir.mkdir()
+    pd.DataFrame([_side_row(received_at_ns=100)]).to_parquet(live_dir / "part.parquet", index=False)
+    bundle = PaperModelBundle(
+        models={spec.model_name: (FixedProbModel(0.75), ["book_best_ask"]) for spec in PAPER_MODEL_SPECS},
+        specs=PAPER_MODEL_SPECS,
+        training_cutoff="2026-06-24T00:00:00+00:00",
+    )
+    artifact_dir = tmp_path / "artifact"
+    save_paper_model_bundle(bundle, artifact_dir=artifact_dir, frozen_at_ns=200)
+
+    with pytest.raises(ValueError, match="pre-freeze rows"):
+        run_paper_log(logs_root=tmp_path, artifact_dir=artifact_dir)
+
+
+def test_research_rescore_writes_prefreeze_rows_under_research_only(tmp_path: Path):
+    live_dir = tmp_path / "live_side_snapshots"
+    live_dir.mkdir()
+    pd.DataFrame([_side_row(received_at_ns=100)]).to_parquet(live_dir / "part.parquet", index=False)
+    bundle = PaperModelBundle(
+        models={spec.model_name: (FixedProbModel(0.75), ["book_best_ask"]) for spec in PAPER_MODEL_SPECS},
+        specs=PAPER_MODEL_SPECS,
+        training_cutoff="2026-06-24T00:00:00+00:00",
+    )
+    artifact_dir = tmp_path / "artifact"
+    save_paper_model_bundle(bundle, artifact_dir=artifact_dir, frozen_at_ns=200)
+
+    result = run_paper_log(logs_root=tmp_path, artifact_dir=artifact_dir, research_rescore=True)
+
+    assert result["research_rescore"] is True
+    assert result["output_name"] == "research_only/strategy_decisions"
+    assert (tmp_path / "research_only" / "strategy_decisions").exists()
+    assert not (tmp_path / "strategy_decisions").exists()
+
+
+def test_paper_log_loop_seeds_watermark_from_freeze_when_ledger_is_archived(tmp_path: Path, monkeypatch):
+    """Archiving the ledger for a clock reset must not crash the loop.
+
+    `run_paper_log_loop` seeds its watermark from the existing ledger. With the
+    ledger archived that is None, so the loop would read the entire snapshot
+    history, every row of which predates the freeze, and raise on every cycle.
+    """
+    live_dir = tmp_path / "live_side_snapshots"
+    live_dir.mkdir()
+    pd.DataFrame([_side_row(received_at_ns=100)]).to_parquet(live_dir / "part.parquet", index=False)
+    bundle = PaperModelBundle(
+        models={spec.model_name: (FixedProbModel(0.75), ["book_best_ask"]) for spec in PAPER_MODEL_SPECS},
+        specs=PAPER_MODEL_SPECS,
+        training_cutoff="2026-06-24T00:00:00+00:00",
+    )
+    artifact_dir = tmp_path / "artifact"
+    save_paper_model_bundle(bundle, artifact_dir=artifact_dir, frozen_at_ns=200)
+
+    seen: list[dict] = []
+
+    def _capture(**kwargs):
+        seen.append(kwargs)
+        raise StopIteration  # break out of the infinite loop after one tick
+
+    monkeypatch.setattr("dota2bot.paper_strategy_logger.run_paper_log", _capture)
+
+    with pytest.raises(StopIteration):
+        run_paper_log_loop(logs_root=tmp_path, artifact_dir=artifact_dir, interval_sec=0)
+
+    assert seen[0]["min_received_at_ns"] == 200, "loop must resume at the freeze instant, not from row zero"
 
 
 def _side_row(
@@ -480,7 +562,6 @@ def test_benchmark_confirm_uses_prior_persisted_signals(tmp_path: Path, monkeypa
     
     decisions = score_paper_decisions(pd.DataFrame([first, candidate]), bundle, prior_benchmark_signals=prior)
     rule = decisions[decisions["strategy_name"] == "paper_gettoplive_kill_mom_benchmark_confirm_shadow_v1"].sort_values("received_at_ns")
-    print(rule.iloc[1].to_dict())
     assert rule["signal"].tolist() == [False, True]
 
 

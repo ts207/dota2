@@ -40,12 +40,12 @@ def run_sizing_report(
     input_dir = logs_root / input_name
     if not input_dir.exists():
         print(f"Directory {input_dir} not found.")
-        return
+        return []
 
     frame = _read_parquet_dir(input_dir)
     if frame.empty:
         print("No positions found.")
-        return
+        return []
 
     # Filter rules
     allowed = frame[frame["blocked_reason"].isna()].copy()

@@ -5,20 +5,51 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import time
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
 import aiohttp
 
+from .side_features import decode_top_live_tower_state
+
+
+log = logging.getLogger(__name__)
 
 CLOB_BOOK_URL = "https://clob.polymarket.com/book"
 GAMMA_MARKETS_URL = "https://gamma-api.polymarket.com/markets"
 TOP_LIVE_URL = "https://api.steampowered.com/IDOTA2Match_570/GetTopLiveGame/v1/"
 MATCH_DETAILS_URL = "https://api.steampowered.com/IDOTA2Match_570/GetMatchDetails/v1/"
 OPENDOTA_MATCH_URL = "https://api.opendota.com/api/matches/{match_id}"
+GC_IPC_URL = os.environ.get("GC_IPC_URL", "http://127.0.0.1:22222/")
+
+
+@dataclass
+class GameSourceResult:
+    """Outcome of a game-state fetch.
+
+    A bare ``[]`` cannot distinguish "no matches are live" from "our API key was
+    revoked". Callers need that distinction to decide whether to alarm, so the
+    fetch reports how it went rather than only what it found.
+    """
+
+    games: list[dict[str, Any]] = field(default_factory=list)
+    source: str = "none"
+    ok: bool = False
+    http_status: int | None = None
+    error: str | None = None
+    gc_connected: bool = False
+    gc_last_response_age_sec: float | None = None
+
+    def __len__(self) -> int:  # legacy call sites treat the result as a list
+        return len(self.games)
+
+    def __iter__(self):
+        return iter(self.games)
 
 
 def utc_from_ns(ns: int) -> str:
@@ -72,12 +103,65 @@ async def fetch_clob_book(
     }
 
 
-async def fetch_top_live_games(session: aiohttp.ClientSession, steam_api_key: str | None = None) -> list[dict[str, Any]]:
+async def fetch_gc_games(session: aiohttp.ClientSession) -> GameSourceResult:
+    """Read live game state from the local Game Coordinator daemon.
+
+    The GC is the primary source: no API key, no rate limit, and its
+    CSourceTVGameSmall entries carry team names and series_id, which the Steam
+    Web API's GetTopLiveGame wrapper omits.
+    """
+    received_at_ns = time.time_ns()
+    try:
+        async with session.get(GC_IPC_URL, timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
+            if resp.status != 200:
+                return GameSourceResult(
+                    source="game_coordinator",
+                    ok=False,
+                    http_status=resp.status,
+                    error=f"gc_ipc_http_{resp.status}",
+                )
+            payload = await resp.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, json.JSONDecodeError) as exc:
+        return GameSourceResult(
+            source="game_coordinator",
+            ok=False,
+            error=f"gc_ipc_unreachable: {type(exc).__name__}",
+        )
+
+    meta = payload.get("meta") or {}
+    games = [
+        normalize_top_live_game(raw, received_at_ns)
+        for raw in (payload.get("games") or {}).values()
+    ]
+    return GameSourceResult(
+        games=games,
+        source="game_coordinator",
+        ok=bool(meta.get("gc_connected")),
+        http_status=200,
+        error=None if meta.get("gc_connected") else "gc_not_connected",
+        gc_connected=bool(meta.get("gc_connected")),
+        gc_last_response_age_sec=meta.get("last_response_age_sec"),
+    )
+
+
+async def fetch_web_api_top_live_games(
+    session: aiohttp.ClientSession,
+    steam_api_key: str | None = None,
+) -> GameSourceResult:
+    """Legacy Steam Web API path, kept as opt-in corroboration only.
+
+    A non-200 is reported rather than swallowed: a revoked key used to be
+    indistinguishable from an empty game list, which let the bot run blind for
+    four days.
+    """
     key = steam_api_key or os.environ.get("STEAM_API_KEY")
     if not key:
-        return []
+        return GameSourceResult(source="steam_web_api", ok=False, error="missing_steam_api_key")
+
     received_at_ns = time.time_ns()
     out: dict[str, dict[str, Any]] = {}
+    statuses: list[int] = []
+    errors: list[str] = []
 
     async def fetch_partner(partner: int) -> None:
         try:
@@ -86,22 +170,80 @@ async def fetch_top_live_games(session: aiohttp.ClientSession, steam_api_key: st
                 params={"key": key, "partner": partner},
                 timeout=aiohttp.ClientTimeout(total=6.0),
             ) as resp:
+                statuses.append(resp.status)
                 if resp.status != 200:
+                    errors.append(f"http_{resp.status}")
                     return
                 payload = await resp.json()
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, json.JSONDecodeError):
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, json.JSONDecodeError) as exc:
+            errors.append(type(exc).__name__)
             return
+
         for raw in payload.get("game_list", []) or []:
-            row = normalize_top_live_game(raw, received_at_ns)
-            mid = row["match_id"]
+            mid = str(raw.get("match_id") or "")
             if not mid:
                 continue
+            row = normalize_top_live_game(raw, received_at_ns)
             # Partner 0 is canonical — always wins; others only fill gaps
             if partner == 0 or mid not in out:
                 out[mid] = row
 
     await asyncio.gather(*(fetch_partner(p) for p in range(4)))
-    return list(out.values())
+
+    ok = any(s == 200 for s in statuses)
+    worst = next((s for s in statuses if s != 200), None)
+    return GameSourceResult(
+        games=list(out.values()),
+        source="steam_web_api",
+        ok=ok,
+        http_status=worst if not ok else 200,
+        error=None if ok else (errors[0] if errors else "no_response"),
+    )
+
+
+async def fetch_top_live_games(
+    session: aiohttp.ClientSession,
+    steam_api_key: str | None = None,
+    *,
+    allow_web_fallback: bool = False,
+) -> GameSourceResult:
+    """Fetch live game state, Game Coordinator first.
+
+    The Web API fallback is off by default: it needs a key, returns strictly
+    less, and its silent failure mode is what hid the outage.
+    """
+    result = await fetch_gc_games(session)
+    if result.ok:
+        return result
+
+    if not allow_web_fallback:
+        log.error("game coordinator unavailable (%s); no game state this cycle", result.error)
+        return result
+
+    log.warning("game coordinator unavailable (%s); falling back to Steam Web API", result.error)
+    fallback = await fetch_web_api_top_live_games(session, steam_api_key=steam_api_key)
+    fallback.gc_connected = False
+    if not fallback.ok:
+        log.error("steam web api also unavailable (%s)", fallback.error)
+    return fallback
+
+
+def gc_map_numbers(games: list[dict[str, Any]]) -> dict[str, int]:
+    """Map numbers derived from the GC's series_id tracking.
+
+    The Web API handed this over as ``radiant_series_wins + dire_series_wins +
+    1``. The GC exposes ``series_id`` but not the win counts, so the daemon
+    ranks a series' games by activate_time. That rank is only trustworthy when
+    the daemon watched the series from its first game, so unconfident games are
+    omitted here and fall through to the existing ``no_map_number`` reject.
+    """
+    out: dict[str, int] = {}
+    for game in games:
+        match_id = str(game.get("match_id") or "")
+        number = game.get("game_number")
+        if match_id and number and game.get("game_number_confident"):
+            out[match_id] = int(number)
+    return out
 
 
 async def fetch_live_league_map_numbers(session: aiohttp.ClientSession, steam_api_key: str | None = None) -> dict[str, int]:
@@ -352,31 +494,41 @@ def normalize_top_live_game(raw: dict[str, Any], received_at_ns: int) -> dict[st
     broadcast_delay_s = _int_or_none(raw.get("delay"))
     deactivate_time = _float_or_none(raw.get("deactivate_time"))
     received_at_sec = received_at_ns / 1_000_000_000.0
+    building_state = _int_or_none(raw.get("building_state"))
+    if building_state == 0:
+        building_state = None  # proto3 default for an unset field; see decode_top_live_tower_state
     return {
         "received_at_utc": utc_from_ns(received_at_ns),
         "received_at_ns": received_at_ns,
         "match_id": str(raw.get("match_id") or raw.get("lobby_id") or ""),
         "lobby_id": str(raw.get("lobby_id") or ""),
         "league_id": str(raw.get("league_id") or ""),
+        "series_id": str(raw.get("series_id") or ""),
         "server_steam_id": str(raw.get("server_steam_id") or ""),
         "game_time_sec": _int_or_none(raw.get("game_time")),
         "radiant_lead": radiant_lead,
         "radiant_score": _int_or_none(raw.get("radiant_score")),
         "dire_score": _int_or_none(raw.get("dire_score")),
-        "building_state": _int_or_none(raw.get("building_state")),
-        "tower_state": None,
+        "building_state": building_state,
+        # Neither source exposes tower_state directly; it is recoverable from
+        # building_state and reproduces the real mask exactly (validated at
+        # 100% on every backtest row carrying both fields). Leaving this None
+        # silently zeroed side_tower/structure_score for the live model.
+        "tower_state": decode_top_live_tower_state(building_state),
         "stream_delay_s": broadcast_delay_s,
         "broadcast_delay_s": broadcast_delay_s,
         "source_last_update_utc": source_last_update_utc,
         "source_update_age_sec": source_update_age_sec,
         "source_clock_skew_sec": source_clock_skew_sec,
-        "data_source": "steam_top_live",
+        "data_source": raw.get("data_source") or "steam_top_live",
         "spectators": _int_or_none(raw.get("spectators")),
         "game_over": bool(deactivate_time and deactivate_time <= received_at_sec),
         "radiant_team": raw.get("team_name_radiant"),
         "dire_team": raw.get("team_name_dire"),
         "radiant_team_id": str(raw.get("team_id_radiant") or ""),
         "dire_team_id": str(raw.get("team_id_dire") or ""),
+        "game_number": _int_or_none(raw.get("game_number")),
+        "game_number_confident": bool(raw.get("game_number_confident")),
         "radiant_net_worth": None,
         "dire_net_worth": None,
         "net_worth_diff": radiant_lead,

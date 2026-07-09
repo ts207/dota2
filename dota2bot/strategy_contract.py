@@ -27,6 +27,7 @@ class StrategySpec:
     min_side_kill_mom: float | None = None
     max_source_update_age_sec: float | None = None
     deterministic_rule: bool = False
+    tiered_kill_mom: bool = False
 
 
 ACTIVE_MARKET_ANCHOR_SPECS = (
@@ -40,6 +41,18 @@ ACTIVE_MARKET_ANCHOR_SPECS = (
         min_ask=0.20,
         max_ask=0.50,
         min_game_time_sec=900,
+        min_side_mom_100=0.0,
+    ),
+    StrategySpec(
+        model_name="winprob_logistic_evfilter",
+        strategy_name="paper_winprob_logistic_evfilter_mapequiv_ask20_50_e05_gt600_mom100nonneg_shadow",
+        candidate_group="primary_shadow",
+        entry_threshold=0.05,
+        score_kind="win_prob_2c",
+        market_scopes=ACTIVE_MARKET_EQUIVALENT_SCOPES,
+        min_ask=0.20,
+        max_ask=0.50,
+        min_game_time_sec=600,
         min_side_mom_100=0.0,
     ),
 )
@@ -127,6 +140,33 @@ PAPER_RULE_SPECS = (
         min_side_kill_mom=1.0,
         max_source_update_age_sec=5.0,
         deterministic_rule=True,
+    ),
+    StrategySpec(
+        model_name="gettoplive_kill_mom_favorite_hold_rule",
+        strategy_name="paper_gettoplive_kill_mom_favorite_ask62_gt600_shadow_v1",
+        candidate_group="gettoplive_candidate",
+        entry_threshold=1.0,
+        score_kind="rule_binary",
+        market_scopes=ACTIVE_MARKET_EQUIVALENT_SCOPES,
+        min_ask=0.50,
+        max_ask=0.62,
+        min_side_kill_mom=1.0,
+        min_game_time_sec=600,
+        max_source_update_age_sec=10.0,
+        deterministic_rule=True,
+    ),
+    StrategySpec(
+        model_name="gettoplive_kill_mom_favorite_hold_rule",
+        strategy_name="paper_gettoplive_kill_mom_favorite_tiered_mom_shadow_v1",
+        candidate_group="gettoplive_candidate",
+        entry_threshold=1.0,
+        score_kind="rule_binary",
+        market_scopes=ACTIVE_MARKET_EQUIVALENT_SCOPES,
+        min_ask=0.50,
+        max_ask=0.80,
+        max_source_update_age_sec=5.0,
+        deterministic_rule=True,
+        tiered_kill_mom=True,
     ),
 )
 

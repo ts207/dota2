@@ -62,14 +62,31 @@ def run_settle_live_loop(
     concurrency: int = 6,
     interval_sec: float = 120.0,
 ) -> None:
+    def _get_mtime(p: Path) -> float:
+        if not p.exists(): return 0.0
+        if p.is_file(): return p.stat().st_mtime
+        return max((child.stat().st_mtime for child in p.iterdir()), default=p.stat().st_mtime)
+
+    last_side_mtime = 0.0
+    
     while True:
-        result = run_settle_live(
-            logs_root=logs_root,
-            output_name=output_name,
-            outcomes_name=outcomes_name,
-            concurrency=concurrency,
-        )
-        print(result, flush=True)
+        side_path = logs_root / "live_side_snapshots"
+        current_side_mtime = _get_mtime(side_path)
+        
+        # Settle-live fetches API outcomes. We still want to retry pending outcomes 
+        # occasionally even if no new snapshots arrived, but doing it every 2 minutes 
+        # when market is dead is excessive. Let's just run it if snapshots changed, 
+        # or once an hour (3600 seconds) to catch late settlements.
+        if current_side_mtime > last_side_mtime or time.time() % 3600 < interval_sec:
+            result = run_settle_live(
+                logs_root=logs_root,
+                output_name=output_name,
+                outcomes_name=outcomes_name,
+                concurrency=concurrency,
+            )
+            print(result, flush=True)
+            last_side_mtime = current_side_mtime
+            
         time.sleep(interval_sec)
 
 
@@ -106,9 +123,13 @@ async def _run_settle_live_async(
     out_dir.mkdir(parents=True, exist_ok=True)
     outcome_dir.mkdir(parents=True, exist_ok=True)
     output_path = out_dir / "latest.parquet"
+    output_tmp = out_dir / "latest.parquet.tmp"
     outcomes_path = outcome_dir / "latest.parquet"
-    enriched.to_parquet(output_path, index=False, compression="zstd")
-    outcomes_df.to_parquet(outcomes_path, index=False, compression="zstd")
+    outcomes_tmp = outcome_dir / "latest.parquet.tmp"
+    enriched.to_parquet(output_tmp, index=False, compression="zstd")
+    output_tmp.rename(output_path)
+    outcomes_df.to_parquet(outcomes_tmp, index=False, compression="zstd")
+    outcomes_tmp.rename(outcomes_path)
 
     return {
         "input_rows": int(len(sides)),

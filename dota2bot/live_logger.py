@@ -13,7 +13,16 @@ from typing import Any
 import aiohttp
 import pandas as pd
 
-from .live_sources import fetch_active_gamma_markets, fetch_clob_book, fetch_live_league_map_numbers, fetch_top_live_games, filter_dota_gamma_markets, gamma_market_token_rows
+from .live_sources import (
+    GameSourceResult,
+    fetch_active_gamma_markets,
+    fetch_clob_book,
+    fetch_live_league_map_numbers,
+    fetch_top_live_games,
+    filter_dota_gamma_markets,
+    gamma_market_token_rows,
+    gc_map_numbers,
+)
 from .logging_store import BotLogs
 from .market_state import load_market_sides, token_ids_from_markets
 from .schemas import SIDE_SNAPSHOT_COLUMNS
@@ -29,6 +38,27 @@ SERIES_DECIDER_EQUIVALENT = "series_decider_equivalent"
 NON_TARGET_MARKET = "non_target_market"
 UNKNOWN_SCOPE = "unknown_scope"
 MAP_EQUIVALENT_SCOPES = {MAP_WINNER_EXPLICIT, SERIES_DECIDER_EQUIVALENT}
+
+MAP_WINNER_BUCKET = "MAP_WINNER"
+MATCH_WINNER_BO1_BUCKET = "MATCH_WINNER_BO1"
+MATCH_WINNER_GAME3_PROXY_BUCKET = "MATCH_WINNER_GAME3_PROXY"
+
+
+def _decider_label_market_bucket(series_length: int | None) -> str | None:
+    """Bucket name for a moneyline market bound on its decider map.
+
+    `label_market_bucket` is a one-hot model feature, so these strings must be
+    the ones the bundle trained on. Training saw only Bo1 and Bo3 deciders. A
+    Bo5 decider gets its own honest name and one-hot-encodes to all zeros,
+    rather than being mislabelled as a Bo3.
+    """
+    if series_length == 1:
+        return MATCH_WINNER_BO1_BUCKET
+    if series_length == 3:
+        return MATCH_WINNER_GAME3_PROXY_BUCKET
+    if series_length is None:
+        return None
+    return f"MATCH_WINNER_GAME{series_length}_PROXY"
 
 ACTIONABLE_REJECT_REASONS = {"missing_team_names", "no_map_number"}
 EXPECTED_SKIP_REASONS = {
@@ -67,6 +97,7 @@ async def run_live_logger(
     max_tokens: int | None = None,
     discover_dota: bool = False,
     discover_active: bool = False,
+    allow_web_fallback: bool = False,
 ) -> dict[str, int]:
     logs = BotLogs(root=logs_root)
     timeout = aiohttp.ClientTimeout(total=10)
@@ -101,11 +132,17 @@ async def run_live_logger(
             cycle += 1
             cycle_id = f"C_{time.time_ns()}"
             if book_only:
+                source = GameSourceResult(source="book_only", ok=True)
                 games, map_nums = [], {}
             else:
-                games_task = asyncio.create_task(fetch_top_live_games(session))
-                map_nums_task = asyncio.create_task(fetch_live_league_map_numbers(session))
-                games, map_nums = await asyncio.gather(games_task, map_nums_task)
+                source = await fetch_top_live_games(session, allow_web_fallback=allow_web_fallback)
+                games = source.games
+                # Game Coordinator carries series_id, so map numbers come from
+                # the same payload as the state. Only fall back to the keyed
+                # Web API endpoint when we are already on the Web API path.
+                map_nums = gc_map_numbers(games)
+                if not map_nums and source.source == "steam_web_api":
+                    map_nums = await fetch_live_league_map_numbers(session)
             fetched_games = list(games)
 
             if discover_dota or discover_active:
@@ -129,6 +166,7 @@ async def run_live_logger(
                     markets["steam_side_mapping"] = None
                     markets["confidence"] = None
                     markets["market_scope"] = UNKNOWN_SCOPE
+                    markets["label_market_bucket"] = None
                     markets["detected_market_game_number"] = None
                     markets["parsed_series_length"] = None
                     # Clear stale book prices from previous map/game
@@ -166,6 +204,7 @@ async def run_live_logger(
             )
             health = _cycle_health_base(
                 cycle_id=cycle_id,
+                source=source,
                 fetched_games=fetched_game_count,
                 fetched_game_rows=fetched_games,
                 games=games_to_process,
@@ -427,6 +466,7 @@ def _cycle_health_base(
     markets: pd.DataFrame,
     discover_dota: bool,
     discover_active: bool,
+    source: "GameSourceResult | None" = None,
 ) -> dict[str, Any]:
     now_ns = time.time_ns()
     source_ages = [
@@ -453,6 +493,15 @@ def _cycle_health_base(
         "received_at_utc": _utc_from_ns(now_ns),
         "received_at_ns": now_ns,
         "cycle_id": cycle_id,
+        # A zero game count means nothing on its own: it is the same number
+        # whether no matches are live or the source rejected our credentials.
+        # These fields are what tell those apart.
+        "game_source": source.source if source else None,
+        "game_source_ok": bool(source.ok) if source else None,
+        "source_http_status": source.http_status if source else None,
+        "source_error": source.error if source else None,
+        "gc_connected": bool(source.gc_connected) if source else None,
+        "gc_last_response_age_sec": source.gc_last_response_age_sec if source else None,
         "fetched_games": fetched_games,
         "irrelevant_games": max(fetched_games - len(games), 0),
         "fetched_stale_games": sum(1 for age in fetched_source_ages if age > 30),
@@ -543,10 +592,15 @@ def _bind_discovered_markets(
             if not map_num:
                 rejects.append(_binding_reject_row(row, game, "no_map_number", None, cycle_id))
                 continue
-            classification = _classify_market_for_live_map(row, map_num)
+            classification = _classify_market_for_live_map(
+                row,
+                map_num,
+                series_length_hint=_series_length_hint_for_game(markets, game),
+            )
             markets.at[idx, "detected_market_game_number"] = classification["detected_market_game_number"]
             markets.at[idx, "parsed_series_length"] = classification["parsed_series_length"]
             markets.at[idx, "market_scope"] = classification["market_scope"]
+            markets.at[idx, "label_market_bucket"] = classification["label_market_bucket"]
             if not classification["bind"]:
                 rejects.append(
                     _binding_reject_row(
@@ -574,18 +628,43 @@ def _bind_discovered_markets(
     return rejects
 
 
-def _classify_market_for_live_map(market: pd.Series | dict[str, Any], map_num: int) -> dict[str, Any]:
+def _classify_market_for_live_map(
+    market: pd.Series | dict[str, Any],
+    map_num: int,
+    *,
+    series_length_hint: int | None = None,
+) -> dict[str, Any]:
     name = str(_get(market, "market_name") or "")
     market_type = str(_get(market, "market_type") or "").lower()
     detected_game = _detect_market_game_number(name)
     series_length = _parse_series_length(name)
+    effective_series_length = series_length or series_length_hint
 
     if detected_game is not None:
+        if effective_series_length is not None and detected_game > effective_series_length:
+            return {
+                "bind": False,
+                "reason": "impossible_game_number",
+                "market_scope": NON_TARGET_MARKET,
+                "label_market_bucket": None,
+                "detected_market_game_number": detected_game,
+                "parsed_series_length": series_length,
+            }
+        if detected_game >= 4 and effective_series_length is None:
+            return {
+                "bind": False,
+                "reason": "unknown_series_length_for_game4",
+                "market_scope": UNKNOWN_SCOPE,
+                "label_market_bucket": None,
+                "detected_market_game_number": detected_game,
+                "parsed_series_length": series_length,
+            }
         if detected_game == map_num:
             return {
                 "bind": True,
                 "reason": None,
                 "market_scope": MAP_WINNER_EXPLICIT,
+                "label_market_bucket": MAP_WINNER_BUCKET,
                 "detected_market_game_number": detected_game,
                 "parsed_series_length": series_length,
             }
@@ -593,6 +672,7 @@ def _classify_market_for_live_map(market: pd.Series | dict[str, Any], map_num: i
             "bind": False,
             "reason": "wrong_game_number",
             "market_scope": NON_TARGET_MARKET,
+            "label_market_bucket": None,
             "detected_market_game_number": detected_game,
             "parsed_series_length": series_length,
         }
@@ -603,6 +683,7 @@ def _classify_market_for_live_map(market: pd.Series | dict[str, Any], map_num: i
                 "bind": False,
                 "reason": "unknown_series_length",
                 "market_scope": UNKNOWN_SCOPE,
+                "label_market_bucket": None,
                 "detected_market_game_number": None,
                 "parsed_series_length": None,
             }
@@ -611,6 +692,7 @@ def _classify_market_for_live_map(market: pd.Series | dict[str, Any], map_num: i
                 "bind": True,
                 "reason": None,
                 "market_scope": SERIES_DECIDER_EQUIVALENT,
+                "label_market_bucket": _decider_label_market_bucket(series_length),
                 "detected_market_game_number": None,
                 "parsed_series_length": series_length,
             }
@@ -618,6 +700,7 @@ def _classify_market_for_live_map(market: pd.Series | dict[str, Any], map_num: i
             "bind": False,
             "reason": "series_market_not_decider",
             "market_scope": NON_TARGET_MARKET,
+            "label_market_bucket": None,
             "detected_market_game_number": None,
             "parsed_series_length": series_length,
         }
@@ -626,9 +709,26 @@ def _classify_market_for_live_map(market: pd.Series | dict[str, Any], map_num: i
         "bind": False,
         "reason": "non_target_market",
         "market_scope": NON_TARGET_MARKET,
+        "label_market_bucket": None,
         "detected_market_game_number": None,
         "parsed_series_length": series_length,
     }
+
+
+def _series_length_hint_for_game(markets: pd.DataFrame, game: dict[str, Any]) -> int | None:
+    radiant = str(game.get("radiant_team") or "")
+    dire = str(game.get("dire_team") or "")
+    lengths: list[int] = []
+    if markets.empty or not radiant or not dire:
+        return None
+    for _, row in markets.iterrows():
+        name = str(row.get("market_name") or "")
+        if not (_team_match(radiant, name) and _team_match(dire, name)):
+            continue
+        length = _parse_series_length(name)
+        if length is not None:
+            lengths.append(length)
+    return max(lengths) if lengths else None
 
 
 def _classification_from_market(market: pd.Series | dict[str, Any]) -> dict[str, Any]:
@@ -870,6 +970,11 @@ def add_live_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-tokens", type=int, default=None)
     parser.add_argument("--discover-dota", action="store_true", help="discover current active Dota markets from Polymarket Gamma")
     parser.add_argument("--discover-active", action="store_true", help="discover current active Polymarket markets from Gamma")
+    parser.add_argument(
+        "--allow-web-fallback",
+        action="store_true",
+        help="fall back to the keyed Steam Web API when the Game Coordinator is unavailable",
+    )
 
 
 def _team_match(steam_name: str, market_name: str) -> bool:

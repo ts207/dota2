@@ -104,11 +104,21 @@ def mock_positions():
         }
     ])
 
-def test_sizing_logic(monkeypatch, capsys):
+def test_sizing_report_returns_empty_list_when_input_dir_is_absent(tmp_path: Path, capsys):
+    """Archiving a ledger must not make callers crash on `for r in results`."""
+    results = run_sizing_report(logs_root=tmp_path, input_name="paper_positions")
+
+    assert results == []
+    assert "not found" in capsys.readouterr().out
+
+
+def test_sizing_logic(monkeypatch, capsys, tmp_path: Path):
     df = mock_positions()
     monkeypatch.setattr("dota2bot.paper_sizing_report._read_parquet_dir", lambda _: df)
-    
+    (tmp_path / "paper_positions").mkdir()
+
     results = run_sizing_report(
+        logs_root=tmp_path,
         input_name="paper_positions",
         source="active",
         bankroll=1000.0,
@@ -181,11 +191,13 @@ def test_sizing_logic(monkeypatch, capsys):
     assert "4" not in es_df["position_id"].values # benchmark
     assert "5" not in es_df["position_id"].values # control
 
-def test_source_all_non_control(monkeypatch, capsys):
+def test_source_all_non_control(monkeypatch, capsys, tmp_path: Path):
     df = mock_positions()
     monkeypatch.setattr("dota2bot.paper_sizing_report._read_parquet_dir", lambda _: df)
-    
+    (tmp_path / "paper_positions").mkdir()
+
     results = run_sizing_report(
+        logs_root=tmp_path,
         input_name="paper_positions",
         source="all_non_control",
         bankroll=1000.0,

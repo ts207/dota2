@@ -226,6 +226,7 @@ def main() -> None:
                 limit=args.limit,
                 min_received_at_ns=args.min_received_at_ns,
                 interval_sec=args.interval_sec,
+                research_rescore=args.research_rescore,
             )
             return
         print(
@@ -240,6 +241,7 @@ def main() -> None:
                     limit=args.limit,
                     min_received_at_ns=args.min_received_at_ns,
                     force_full_rescore=args.force_full_rescore,
+                    research_rescore=args.research_rescore,
                 ),
                 indent=2,
                 sort_keys=True,
@@ -266,16 +268,16 @@ def main() -> None:
             )
         )
     elif args.command == "runtime":
-        print(
-            format_runtime_result(
-                run_runtime_command(
-                    action=args.action,
-                    logs_root=Path(args.logs_root),
-                    wait_sec=args.wait_sec,
-                ),
-                output_format=args.format,
-            )
+        result = run_runtime_command(
+            action=args.action,
+            logs_root=Path(args.logs_root),
+            wait_sec=args.wait_sec,
         )
+        print(format_runtime_result(result, output_format=args.format))
+        # A running-but-stalled bot must be detectable from a shell/cron exit
+        # code, not only by reading the report.
+        if result.get("healthy") is False:
+            raise SystemExit(1)
     elif args.command == "settle-decisions":
         if args.loop:
             run_settle_decisions_loop(
@@ -380,6 +382,7 @@ def main() -> None:
         run_position_report(
             logs_root=Path(args.logs_root),
             input_name=args.input_name,
+            strategy_name=args.strategy_name,
         )
     elif args.command == "paper-sizing-report":
         from dota2bot.paper_sizing_report import run_sizing_report
@@ -393,6 +396,7 @@ def main() -> None:
             max_map_notional=args.max_map_notional,
             max_position_notional=args.max_position_notional,
             output_format=args.format,
+            strategy_name=args.strategy_name,
         )
     elif args.command == "statistical-report":
         from dota2bot.statistical_report import run_statistical_report
@@ -404,6 +408,7 @@ def main() -> None:
             bootstrap_samples=args.bootstrap_samples,
             seed=args.seed,
             output_format=args.format,
+            strategy_name=args.strategy_name,
         )
     elif args.command == "reversal-research-report":
         from dota2bot.reversal_research_report import run_reversal_report

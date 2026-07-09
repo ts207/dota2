@@ -39,7 +39,11 @@ def compact_dir(path: Path, *, dry_run: bool, min_files: int) -> dict:
         return {"table": path.name, "files_before": len(files), "total_mb": total_bytes / 1_048_576, "skipped": True, "reason": "dry_run"}
 
     glob = str(path.resolve() / "part-*.parquet")
-    tmp = path / f"_compact_{time.time_ns()}.parquet"
+    # The temp file must NOT end in .parquet: it lives in the directory that
+    # readers glob as '*.parquet', so an in-progress or crashed compaction
+    # would be picked up and fail on the missing footer. '.tmp' is gitignored
+    # and invisible to those globs.
+    tmp = path / f"_compact_{time.time_ns()}.parquet.tmp"
     tmp_abs = str(tmp.resolve())
     try:
         con = duckdb.connect()

@@ -36,8 +36,10 @@ class ParquetAppendLog:
         if not self._buffer:
             return None
         out = self.path / f"part-{time.time_ns()}.parquet"
+        out_tmp = out.with_suffix(".parquet.tmp")
         df = pd.DataFrame(self._buffer, columns=self.columns)
-        df.to_parquet(out, index=False, compression="zstd")
+        df.to_parquet(out_tmp, index=False, compression="zstd")
+        out_tmp.rename(out)
         self._buffer.clear()
         return out
 

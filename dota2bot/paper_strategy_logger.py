@@ -23,7 +23,7 @@ import pandas as pd
 from .logging_store import ParquetAppendLog
 from .schemas import DECISION_COLUMNS, SIDE_SNAPSHOT_COLUMNS
 from .settle_live import normalize_side_snapshot_frame
-from .side_features import RESEARCH_MIN_GAME_TIME_SEC, add_side_features
+from .side_features import RESEARCH_MIN_GAME_TIME_SEC, TOWER_STATE_SCHEMA, add_side_features
 from .executable_value_model import SLIPPAGE_2C, train_winprob_logistic_evfilter_model
 from .strategy_contract import (
     ACTIVE_MARKET_ANCHOR_ELIGIBILITY_MODE,
@@ -104,15 +104,20 @@ def save_paper_model_bundle(
     *,
     artifact_dir: Path = DEFAULT_MODEL_ARTIFACT_DIR,
     executable_path: Path = EXECUTABLE_BACKTEST_PATH,
+    frozen_at_ns: int | None = None,
 ) -> dict[str, Any]:
     artifact_dir.mkdir(parents=True, exist_ok=True)
     bundle_path = artifact_dir / MODEL_BUNDLE_FILENAME
     manifest_path = artifact_dir / MODEL_MANIFEST_FILENAME
+    if frozen_at_ns is None:
+        frozen_at_ns = time.time_ns()
     with bundle_path.open("wb") as fh:
         pickle.dump(bundle, fh)
     manifest = {
         "model_version": bundle.model_version,
         "training_cutoff": bundle.training_cutoff,
+        "frozen_at_ns": int(frozen_at_ns),
+        "tower_state_schema": TOWER_STATE_SCHEMA,
         "executable_path": str(executable_path),
         "models": {
             model_name: {
@@ -130,6 +135,7 @@ def save_paper_model_bundle(
         "manifest_path": str(manifest_path),
         "model_version": bundle.model_version,
         "training_cutoff": bundle.training_cutoff,
+        "frozen_at_ns": int(frozen_at_ns),
         "models": sorted(bundle.models),
     }
 
@@ -156,6 +162,20 @@ def load_paper_model_bundle(*, artifact_dir: Path = DEFAULT_MODEL_ARTIFACT_DIR) 
     if bundle.model_version != MODEL_VERSION:
         raise ValueError(f"artifact model_version={bundle.model_version!r} does not match active {MODEL_VERSION!r}")
     return bundle
+
+
+def _manifest_frozen_at_ns(*, artifact_dir: Path = DEFAULT_MODEL_ARTIFACT_DIR) -> int | None:
+    manifest_path = artifact_dir / MODEL_MANIFEST_FILENAME
+    if not manifest_path.exists():
+        return None
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    value = manifest.get("frozen_at_ns")
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"artifact manifest frozen_at_ns is not an integer: {value!r}") from exc
 
 
 def validate_paper_model_artifact(*, artifact_dir: Path = DEFAULT_MODEL_ARTIFACT_DIR) -> dict[str, Any]:
@@ -190,12 +210,16 @@ def validate_paper_model_artifact(*, artifact_dir: Path = DEFAULT_MODEL_ARTIFACT
     for spec in PAPER_MODEL_SPECS:
         if bundle.score_kinds.get(spec.model_name, spec.score_kind) != spec.score_kind:
             raise ValueError(f"artifact score_kind mismatch for {spec.model_name}")
+    frozen_at_ns = _manifest_frozen_at_ns(artifact_dir=artifact_dir)
+    if frozen_at_ns is None:
+        raise ValueError("artifact manifest is missing frozen_at_ns; re-run freeze-paper-model before validation")
 
     return {
         "artifact_dir": str(artifact_dir),
         "bundle_path": str(bundle_path),
         "manifest_path": str(manifest_path),
         "model_version": MODEL_VERSION,
+        "frozen_at_ns": frozen_at_ns,
         "models": [spec.model_name for spec in PAPER_MODEL_SPECS],
         "valid": True,
     }
@@ -425,6 +449,17 @@ def strategy_filter_mask(frame: pd.DataFrame, spec: PaperModelSpec) -> pd.Series
             return pd.Series(False, index=frame.index)
         side_kill_mom = pd.to_numeric(frame["side_kill_mom"], errors="coerce")
         mask &= side_kill_mom >= spec.min_side_kill_mom
+    if getattr(spec, "tiered_kill_mom", False):
+        if "side_kill_mom" not in frame.columns:
+            return pd.Series(False, index=frame.index)
+        side_kill_mom = pd.to_numeric(frame["side_kill_mom"], errors="coerce")
+        # ask < 0.55 requires kill_mom >= 1
+        # 0.55 <= ask < 0.65 requires kill_mom >= 2
+        # ask >= 0.65 requires kill_mom >= 3
+        tier1 = (ask < 0.55) & (side_kill_mom >= 1.0)
+        tier2 = (ask >= 0.55) & (ask < 0.65) & (side_kill_mom >= 2.0)
+        tier3 = (ask >= 0.65) & (side_kill_mom >= 3.0)
+        mask &= (tier1 | tier2 | tier3)
     if spec.max_source_update_age_sec is not None:
         if "source_update_age_sec" not in frame.columns:
             return pd.Series(False, index=frame.index)
@@ -445,6 +480,7 @@ def run_paper_log(
     min_received_at_ns: int | None = None,
     eligibility_mode: str = DEFAULT_ELIGIBILITY_MODE,
     force_full_rescore: bool = False,
+    research_rescore: bool = False,
 ) -> dict[str, Any]:
     input_dir = logs_root / input_name
     # Push the watermark filter down into DuckDB so only matching row-groups
@@ -465,6 +501,23 @@ def run_paper_log(
         }
 
     bundle = load_paper_model_bundle(artifact_dir=artifact_dir)
+    frozen_at_ns = _manifest_frozen_at_ns(artifact_dir=artifact_dir)
+    if frozen_at_ns is None and (artifact_dir / MODEL_MANIFEST_FILENAME).exists():
+        raise ValueError("artifact manifest is missing frozen_at_ns; re-run freeze-paper-model before validation")
+    if frozen_at_ns is not None and "received_at_ns" in frame.columns:
+        received = pd.to_numeric(frame["received_at_ns"], errors="coerce")
+        pre_freeze = received < frozen_at_ns
+        if pre_freeze.any():
+            pre_freeze_rows = int(pre_freeze.sum())
+            min_seen = int(received[pre_freeze].min())
+            if not research_rescore:
+                raise ValueError(
+                    "refusing to score pre-freeze rows into a validation ledger: "
+                    f"{pre_freeze_rows} rows have received_at_ns < frozen_at_ns "
+                    f"({min_seen} < {frozen_at_ns}). Pass --research-rescore to write them under research_only/."
+                )
+            if not output_name.startswith("research_only/"):
+                output_name = f"research_only/{output_name}"
     
     prior_benchmark_signals = None
     if not frame.empty and "received_at_ns" in frame.columns:
@@ -534,6 +587,8 @@ def run_paper_log(
         "min_received_at_ns": min_received_at_ns,
         "max_received_at_ns": max_ns,
         "eligibility_mode": eligibility_mode,
+        "frozen_at_ns": frozen_at_ns,
+        "research_rescore": bool(research_rescore),
     }
 
 
@@ -549,6 +604,7 @@ def run_paper_log_loop(
     interval_sec: float = 30.0,
     min_received_at_ns: int | None = None,
     eligibility_mode: str = DEFAULT_ELIGIBILITY_MODE,
+    research_rescore: bool = False,
 ) -> None:
     """Loop that scores only *new* side snapshots each iteration.
 
@@ -565,6 +621,11 @@ def run_paper_log_loop(
     watermark = min_received_at_ns
     if watermark is None:
         watermark = _latest_decision_watermark(logs_root / output_name)
+    if watermark is None and not research_rescore:
+        # A fresh validation ledger (archived, or never written) starts at the
+        # freeze instant. Without this the loop would read the whole snapshot
+        # history, hit the pre-freeze guard, and crash on every cycle.
+        watermark = _manifest_frozen_at_ns(artifact_dir=artifact_dir)
 
     while True:
         result = run_paper_log(
@@ -577,6 +638,7 @@ def run_paper_log_loop(
             limit=limit,
             min_received_at_ns=watermark,
             eligibility_mode=eligibility_mode,
+            research_rescore=research_rescore,
         )
         # Advance the watermark so next iteration skips already-processed rows.
         new_watermark = result.get("max_received_at_ns")
@@ -597,6 +659,7 @@ def add_paper_log_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--min-received-at-ns", type=int, default=None)
     parser.add_argument("--force-full-rescore", action="store_true")
+    parser.add_argument("--research-rescore", action="store_true")
     parser.add_argument("--loop", action="store_true")
     parser.add_argument("--interval-sec", type=float, default=30.0)
 
@@ -622,7 +685,9 @@ def _decision_row(row: dict[str, Any], spec: PaperModelSpec, bundle: PaperModelB
         "candidate_group": spec.candidate_group,
         "match_id": row.get("match_id"),
         "market_id": row.get("market_id"),
+        "market_scope": row.get("market_scope"),
         "label_market_bucket": row.get("label_market_bucket"),
+        "league_id": row.get("league_id"),
         "current_game_number": row.get("current_game_number"),
         "canonical_exposure_id": row.get("canonical_exposure_id"),
         "token_id": row.get("token_id"),

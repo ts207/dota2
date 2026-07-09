@@ -126,17 +126,29 @@ def run_paper_positions_loop(
     mode: str = "rebuild",
     interval_sec: float = 300.0,
 ) -> None:
+    def _get_mtime(p: Path) -> float:
+        if not p.exists(): return 0.0
+        if p.is_file(): return p.stat().st_mtime
+        return max((child.stat().st_mtime for child in p.iterdir()), default=p.stat().st_mtime)
+
+    last_input_mtime = 0.0
+
     import time
     while True:
         try:
-            res = run_paper_positions(
-                logs_root=logs_root,
-                input_name=input_name,
-                output_name=output_name,
-                batch_rows=batch_rows,
-                mode=mode,
-            )
-            print(res, flush=True)
+            input_path = logs_root / input_name
+            current_input_mtime = _get_mtime(input_path)
+            
+            if current_input_mtime > last_input_mtime:
+                res = run_paper_positions(
+                    logs_root=logs_root,
+                    input_name=input_name,
+                    output_name=output_name,
+                    batch_rows=batch_rows,
+                    mode=mode,
+                )
+                print(res, flush=True)
+                last_input_mtime = current_input_mtime
         except Exception as e:
             print(f"Error in paper_positions_loop: {e}", flush=True)
         time.sleep(interval_sec)

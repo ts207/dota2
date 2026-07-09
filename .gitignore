@@ -5,3 +5,14 @@ __pycache__/
 logs/
 datasets/
 *.tmp
+
+# Scratch login helpers: these hold Steam credentials in plaintext.
+node_modules/
+steam_login.js
+steam_login_interactive.js
+node_login.js
+test_login.py
+dota_login.py
+dota_login_test.py
+dota_webauth_test.py
+dota_access_token_test.py

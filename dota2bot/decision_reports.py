@@ -34,34 +34,46 @@ def run_settle_decisions(
     settled_side_name: str = DEFAULT_SETTLED_SIDE_NAME,
     output_name: str = DEFAULT_SETTLED_DECISION_NAME,
 ) -> dict[str, Any]:
-    decisions = _read_parquet_dir(logs_root / decisions_name)
-    if decisions.empty:
+    decisions_path = logs_root / decisions_name
+    sides_path = logs_root / settled_side_name
+    
+    if not list(decisions_path.glob("*.parquet")):
         return {"decision_rows": 0, "settled_rows": 0, "signal_rows": 0, "output_path": None}
-    sides = _read_latest_or_dir(logs_root / settled_side_name)
-    if sides.empty:
+    
+    latest_side = sides_path / "latest.parquet"
+    if not latest_side.exists() and not list(sides_path.glob("*.parquet")):
+        decisions = _read_parquet_dir(decisions_path)
         return {"decision_rows": int(len(decisions)), "settled_rows": 0, "signal_rows": 0, "output_path": None}
 
+    side_glob = str(latest_side) if latest_side.exists() else str(sides_path / "*.parquet")
+    decision_glob = str(decisions_path / "*.parquet")
+    
+    con = duckdb.connect()
+    # Execute out-of-core join using DuckDB engine directly from parquet files
+    merged = con.execute(f"""
+        SELECT 
+            d.* EXCLUDE (settled_win),
+            COALESCE(d.settled_win, s.settled_win) AS settled_win
+        FROM read_parquet('{decision_glob}', union_by_name=true) d
+        LEFT JOIN (
+            SELECT 
+                CAST(match_id AS VARCHAR) AS match_id, 
+                CAST(market_id AS VARCHAR) AS market_id, 
+                CAST(token_id AS VARCHAR) AS token_id, 
+                CAST(received_at_ns AS VARCHAR) AS received_at_ns, 
+                ANY_VALUE(settled_win) as settled_win
+            FROM read_parquet('{side_glob}', union_by_name=true)
+            GROUP BY 1, 2, 3, 4
+        ) s 
+        ON CAST(d.match_id AS VARCHAR) = s.match_id 
+           AND CAST(d.market_id AS VARCHAR) = s.market_id 
+           AND CAST(d.token_id AS VARCHAR) = s.token_id 
+           AND CAST(d.received_at_ns AS VARCHAR) = s.received_at_ns
+    """).fetchdf()
+
     for col in DECISION_COLUMNS:
-        if col not in decisions.columns:
-            decisions[col] = None
-    join_cols = ["match_id", "market_id", "token_id", "received_at_ns"]
-    side_cols = join_cols + ["settled_win", "hold_to_settlement_pnl_per_share"]
-    available_side_cols = [col for col in side_cols if col in sides.columns]
-    for col in join_cols:
-        if col in decisions.columns:
-            decisions[col] = decisions[col].astype("string")
-        if col in sides.columns:
-            sides[col] = sides[col].astype("string")
-    merged = decisions.merge(
-        sides[available_side_cols].drop_duplicates(join_cols, keep="first"),
-        on=join_cols,
-        how="left",
-        suffixes=("", "_side"),
-    )
-    if "settled_win_side" in merged.columns:
-        missing = merged["settled_win"].isna()
-        merged.loc[missing, "settled_win"] = merged.loc[missing, "settled_win_side"]
-        merged = merged.drop(columns=["settled_win_side"])
+        if col not in merged.columns:
+            merged[col] = None
 
     for col in ["paper_pnl_per_share", "pnl_slip_1c", "pnl_slip_2c"]:
         merged[col] = pd.to_numeric(merged[col], errors="coerce").astype("float64")
@@ -81,7 +93,9 @@ def run_settle_decisions(
     out_dir = logs_root / output_name
     out_dir.mkdir(parents=True, exist_ok=True)
     output_path = out_dir / "latest.parquet"
-    out.to_parquet(output_path, index=False, compression="zstd")
+    output_tmp = out_dir / "latest.parquet.tmp"
+    out.to_parquet(output_tmp, index=False, compression="zstd")
+    output_tmp.rename(output_path)
     settled_decisions = out["settled_win"].notna()
     return {
         "decision_rows": int(len(out)),
@@ -132,14 +146,35 @@ def run_settle_decisions_loop(
     output_name: str = DEFAULT_SETTLED_DECISION_NAME,
     interval_sec: float = 120.0,
 ) -> None:
+    def _get_mtime(p: Path) -> float:
+        if not p.exists(): return 0.0
+        if p.is_file(): return p.stat().st_mtime
+        return max((child.stat().st_mtime for child in p.iterdir()), default=p.stat().st_mtime)
+
+    last_decisions_mtime = 0.0
+    last_settled_mtime = 0.0
+    
     while True:
-        result = run_settle_decisions(
-            logs_root=logs_root,
-            decisions_name=decisions_name,
-            settled_side_name=settled_side_name,
-            output_name=output_name,
-        )
-        print(result, flush=True)
+        decisions_path = logs_root / decisions_name
+        settled_path = logs_root / settled_side_name
+        
+        current_decisions_mtime = _get_mtime(decisions_path)
+        current_settled_mtime = _get_mtime(settled_path)
+        
+        if current_decisions_mtime > last_decisions_mtime or current_settled_mtime > last_settled_mtime:
+            result = run_settle_decisions(
+                logs_root=logs_root,
+                decisions_name=decisions_name,
+                settled_side_name=settled_side_name,
+                output_name=output_name,
+            )
+            print(result, flush=True)
+            last_decisions_mtime = current_decisions_mtime
+            last_settled_mtime = current_settled_mtime
+        else:
+            # Skip useless work
+            pass
+            
         time.sleep(interval_sec)
 
 
@@ -232,6 +267,8 @@ def build_paper_validation_summary(decisions: pd.DataFrame, *, detail_limit: int
             "pending_global_trades": [],
             "edge_buckets": [],
             "match_concentration": [],
+            "league_concentration": [],
+            "market_scope_concentration": [],
             "market_bucket_concentration": [],
         }
     decisions = _add_signal_group_columns(decisions)
@@ -288,6 +325,8 @@ def build_paper_validation_summary(decisions: pd.DataFrame, *, detail_limit: int
         "pending_global_trades": pending_rows,
         "edge_buckets": _bucket_metrics(settled_global, "edge", _edge_bucket_label),
         "match_concentration": _concentration_rows(settled_global, "match_id", detail_limit),
+        "league_concentration": _concentration_rows(settled_global, "league_id", detail_limit),
+        "market_scope_concentration": _concentration_rows(settled_global, "market_scope", detail_limit),
         "market_bucket_concentration": _concentration_rows(settled_global, "label_market_bucket", detail_limit),
     }
 
@@ -586,6 +625,28 @@ def _format_paper_validation_markdown(summary: dict[str, Any]) -> str:
         ]
     )
     for row in summary["match_concentration"]:
+        lines.append(f"| {row['key']} | {row['settled_trade_rows']} | {_signed(row['pnl_slip_2c'])} |")
+    lines.extend(
+        [
+            "",
+            "## League Concentration",
+            "",
+            "| league | settled trades | pnl 2c |",
+            "| --- | ---: | ---: |",
+        ]
+    )
+    for row in summary["league_concentration"]:
+        lines.append(f"| {row['key']} | {row['settled_trade_rows']} | {_signed(row['pnl_slip_2c'])} |")
+    lines.extend(
+        [
+            "",
+            "## Market Scope Concentration",
+            "",
+            "| market scope | settled trades | pnl 2c |",
+            "| --- | ---: | ---: |",
+        ]
+    )
+    for row in summary["market_scope_concentration"]:
         lines.append(f"| {row['key']} | {row['settled_trade_rows']} | {_signed(row['pnl_slip_2c'])} |")
     lines.extend(
         [

@@ -83,15 +83,33 @@ def run_paper_exit_log_loop(
     interval_sec: float = 300.0,
     source: str = "primary",
 ) -> None:
+    def _get_mtime(p: Path) -> float:
+        if not p.exists(): return 0.0
+        if p.is_file(): return p.stat().st_mtime
+        return max((child.stat().st_mtime for child in p.iterdir()), default=p.stat().st_mtime)
+
+    last_input_mtime = 0.0
+    last_side_mtime = 0.0
+
     while True:
-        result = run_paper_exit_log(
-            logs_root=logs_root,
-            input_name=input_name,
-            side_name=side_name,
-            output_name=output_name,
-            source=source,
-        )
-        print(result, flush=True)
+        input_path = logs_root / input_name
+        side_path = logs_root / side_name
+        
+        current_input_mtime = _get_mtime(input_path)
+        current_side_mtime = _get_mtime(side_path)
+        
+        if current_input_mtime > last_input_mtime or current_side_mtime > last_side_mtime:
+            result = run_paper_exit_log(
+                logs_root=logs_root,
+                input_name=input_name,
+                side_name=side_name,
+                output_name=output_name,
+                source=source,
+            )
+            print(result, flush=True)
+            last_input_mtime = current_input_mtime
+            last_side_mtime = current_side_mtime
+            
         time.sleep(interval_sec)
 
 
@@ -384,7 +402,9 @@ def _exit_row(
         "model_version": entry.get("model_version"),
         "match_id": entry.get("match_id"),
         "market_id": entry.get("market_id"),
+        "market_scope": entry.get("market_scope"),
         "label_market_bucket": entry.get("label_market_bucket"),
+        "league_id": entry.get("league_id"),
         "current_game_number": entry.get("current_game_number"),
         "map_exposure_id": entry.get("map_exposure_id"),
         "canonical_exposure_id": entry.get("canonical_exposure_id"),
