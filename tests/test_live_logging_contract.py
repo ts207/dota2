@@ -7,6 +7,7 @@ import pandas as pd
 from dota2bot.audit_logs import run_audit_logs
 from dota2bot.live_logger import (
     MAP_WINNER_EXPLICIT,
+    NON_TARGET_MARKET,
     SERIES_DECIDER_EQUIVALENT,
     _annotate_state_changes,
     _bind_discovered_markets,
@@ -329,6 +330,35 @@ def test_bo5_decider_is_not_mislabelled_as_a_bo3_proxy():
     assert bo5["bind"] is True
     assert bo5["label_market_bucket"] == "MATCH_WINNER_GAME5_PROXY"
     assert bo5["label_market_bucket"] not in TRAINED_MARKET_BUCKETS
+
+
+def test_even_length_series_has_no_deciding_map():
+    """A Bo2 game 2 is not a decider: 1-1 is possible and resolves 50-50.
+
+    Observed live on EWC Group B (Nigma 1-0 up): the game-2 market mid was 0.44
+    while the series market mid was 0.72 == 0.5 + 0.5*0.44. Binding the series
+    market as decider-equivalent asserts they are the same event, which invents
+    a 28-point fake edge and settles the row against the wrong outcome.
+    """
+    bo2_map2 = _classify_market_for_live_map(
+        {"market_name": "Dota 2: Nigma Galaxy vs Team Liquid (BO2) - Esports World Cup Group B", "market_type": "moneyline"},
+        2,
+    )
+
+    assert bo2_map2["bind"] is False
+    assert bo2_map2["reason"] == "even_series_has_no_decider"
+    assert bo2_map2["market_scope"] == NON_TARGET_MARKET
+    assert bo2_map2["label_market_bucket"] is None
+
+
+def test_odd_length_series_still_binds_on_its_final_map():
+    """Bo1/Bo3/Bo5 final maps are played only when winning them wins the series."""
+    for length, map_num in [(1, 1), (3, 3), (5, 5)]:
+        c = _classify_market_for_live_map(
+            {"market_name": f"Dota 2: A vs B (BO{length}) - X", "market_type": "moneyline"}, map_num
+        )
+        assert c["bind"] is True, f"BO{length} map {map_num} must still bind"
+        assert c["market_scope"] == SERIES_DECIDER_EQUIVALENT
 
 
 def test_non_binding_classifications_leave_the_bucket_unset():

@@ -687,6 +687,20 @@ def _classify_market_for_live_map(
                 "detected_market_game_number": None,
                 "parsed_series_length": None,
             }
+        if map_num == series_length and series_length % 2 == 0:
+            # An even-length series has no deciding map. A Bo2 game 2 can end
+            # 2-0 or 1-1, and Polymarket resolves a 1-1 tie 50-50, so the series
+            # market is worth 0.5 + 0.5 * P(win map 2) -- not P(win map 2).
+            # Binding it as decider-equivalent both invents a huge fake edge and
+            # settles the row against the wrong event.
+            return {
+                "bind": False,
+                "reason": "even_series_has_no_decider",
+                "market_scope": NON_TARGET_MARKET,
+                "label_market_bucket": None,
+                "detected_market_game_number": None,
+                "parsed_series_length": series_length,
+            }
         if map_num == series_length:
             return {
                 "bind": True,
