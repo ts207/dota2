@@ -320,6 +320,7 @@ key. See `research/measure_feed_delay.py`.
 | 2026-07-09T13:04:27.647226Z | first snapshot carrying `league_id`, `market_scope`, `label_market_bucket`, decoded `tower_state` |
 | 2026-07-09T14:00:16.956095Z | even-length series no longer bound as decider-equivalent |
 | 2026-07-21T08:48:45.319694Z | unauthorized sizing/spec changes to the frozen config during the Jul 9 window; see "Amendment, 2026-07-21" |
+| 2026-07-21T09:33:31.311447Z | deliberate: added `paper_market_momentum_logistic_mapequiv_ask20_50_e05_gt600_shadow_v1` as a live shadow (see "Amendment, 2026-07-21 (second)") |
 
 **Even-length series.** EWC group stage is Bo2. The binder bound a market
 whenever `map_num == series_length`, which is decisive only for odd-length
@@ -487,3 +488,53 @@ essentially nothing.
   pilot ledgers.
 - **Window opens: 2026-07-21T08:48:45.319694Z.** All promotion gates restart
   from zero settled trades under the reverted, frozen config.
+
+## Amendment, 2026-07-21 (second): added a momentum shadow, clock reset #4
+
+Deliberate this time, not an incident. Follow-up research after the revert
+above found:
+
+- A systematic sweep of the favorite-hold kill-momentum rule family (144
+  combinations of ask range x kill_mom threshold x game_time cutoff on the
+  clean executable backtest dataset) found **zero** combinations clearing the
+  97.5% one-sided Wilson-bound promotion gate. `favorite_hold_v2` itself
+  scores -2.56 pnl_2c over 54 trades on that dataset (Wilson lower 0.478 vs.
+  0.639 avg ask), not concentrated in one match. See
+  `research/sweep_favorite_hold_params.py` and
+  `research/compare_all_strategy_specs.py`.
+- `goal.md`'s transition-feature research program (now superseded by this
+  document and removed as stale) was already completed in
+  `market_residual_gettoplive_analysis.py` / `market_residual_gettoplive_report.md`:
+  24 model variants tested with walk-forward folds, lockbox holdout, and
+  concentration/artifact gates. Every one is `research_only`, `artifact_risk`,
+  or `reject`. None reached `candidate`.
+- One exception stands out: `market_momentum_logistic` is positive in 5/5
+  walk-forward folds and on the lockbox holdout (+4.40 pnl_1c walk-forward,
+  +2.32 lockbox), failing promotion only on Wilson-CI width at n=24 -- not on
+  consistency or concentration like every other ablation tested.
+- No trustworthy way was found to backfill more historical power for it. The
+  135-match clean executable dataset is a frozen, non-reproducible capture
+  (no builder script exists for it); the pre-reset pilot ledgers
+  (Jun 23 - Jul 5, 51 matches) predate the 2026-07-09 even-length-series
+  binding fix (`433cac4`) with no surviving `label_market_bucket` to safely
+  exclude the affected rows, and have no surviving raw side-snapshot data to
+  re-derive features from. Combining them was judged too risky to do quietly.
+
+**Resolution:** added `market_momentum_logistic` as a live shadow
+(`paper_market_momentum_logistic_mapequiv_ask20_50_e05_gt600_shadow_v1`,
+`candidate_group="momentum_shadow"`, not portfolio-active) so it starts
+accumulating genuine forward samples. This forced a manifest re-freeze
+(one shared `frozen_at_ns` gates every spec in the artifact), so the window
+that opened after the tampering revert is voided in turn -- it had
+accumulated only 1 match / 0 settled confirmatory trades, so the cost is
+negligible. That partial window is archived under
+`logs/research_only/window_jul21_0848_to_0933_momentum_shadow_added/`.
+
+Also added an inline comment on `winprob_logistic_evfilter`'s spec in
+`dota2bot/strategy_contract.py` clarifying that `candidate_group="primary"`
+is exposure-manager portfolio-mechanics plumbing, not a promotion signal --
+this model is demoted per "Confirmatory Strategies" above regardless of that
+label. The label/demotion mismatch is plausibly what fed the original
+tampering incident's confusion.
+
+**Window opens: 2026-07-21T09:33:31.311447Z.**

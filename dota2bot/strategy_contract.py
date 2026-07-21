@@ -31,6 +31,15 @@ class StrategySpec:
 
 
 ACTIVE_MARKET_ANCHOR_SPECS = (
+    # DEMOTED to exploratory per PREREGISTRATION.md "Confirmatory Strategies":
+    # on 20,116 settled live snapshots, fair_prob's Brier/AUC is statistically
+    # indistinguishable from the raw market ask (bootstrap CI on the
+    # difference spans zero), and its standardized coefficient on
+    # logit_market_price (1.19) dwarfs every game-state feature (all < 0.30).
+    # It is not promotable in this window regardless of live PnL.
+    # `candidate_group="primary"` below is exposure-manager/portfolio-mechanics
+    # plumbing (controls entries-per-map and opposite-side blocking), not a
+    # promotion signal -- do not read it as "this is the confirmatory strategy".
     StrategySpec(
         model_name="winprob_logistic_evfilter",
         strategy_name="paper_winprob_logistic_evfilter_mapequiv_ask20_50_e05_gt900_mom100nonneg",
@@ -54,6 +63,28 @@ ACTIVE_MARKET_ANCHOR_SPECS = (
         max_ask=0.50,
         min_game_time_sec=600,
         min_side_mom_100=0.0,
+    ),
+)
+
+
+MOMENTUM_SHADOW_MARKET_ANCHOR_SPECS = (
+    # The one candidate from market_residual_gettoplive_report.md's ablation
+    # board that is positive in every walk-forward fold (5/5) and on the
+    # lockbox holdout, failing promotion only on Wilson-CI width at n=24 --
+    # not on consistency or match concentration like every other ablation.
+    # Added as a live shadow to accumulate genuine forward samples; no
+    # trustworthy way to backfill more historical power was found (see
+    # research/ for the sweep and pre-reset-ledger investigation).
+    StrategySpec(
+        model_name="market_momentum_logistic",
+        strategy_name="paper_market_momentum_logistic_mapequiv_ask20_50_e05_gt600_shadow_v1",
+        candidate_group="momentum_shadow",
+        entry_threshold=0.05,
+        score_kind="win_prob_2c",
+        market_scopes=ACTIVE_MARKET_EQUIVALENT_SCOPES,
+        min_ask=0.20,
+        max_ask=0.50,
+        min_game_time_sec=600,
     ),
 )
 
@@ -173,6 +204,7 @@ PAPER_RULE_SPECS = (
 
 PAPER_MARKET_ANCHOR_SPECS = (
     *ACTIVE_MARKET_ANCHOR_SPECS,
+    *MOMENTUM_SHADOW_MARKET_ANCHOR_SPECS,
     *BENCHMARK_MARKET_ANCHOR_SPECS,
     *CONTROL_MARKET_ANCHOR_SPECS,
 )

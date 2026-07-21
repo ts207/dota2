@@ -28,6 +28,7 @@ from dota2bot.strategy_contract import (
     ACTIVE_MARKET_ANCHOR_SPECS,
     BENCHMARK_MARKET_ANCHOR_SPECS,
     CONTROL_MARKET_ANCHOR_SPECS,
+    MOMENTUM_SHADOW_MARKET_ANCHOR_SPECS,
     PAPER_DECISION_SPECS,
     PAPER_MARKET_ANCHOR_SPECS,
     PAPER_RULE_SPECS,
@@ -56,6 +57,7 @@ def test_score_paper_decisions_logs_paper_validation_suite():
     assert len(decisions) == len(PAPER_DECISION_MODEL_SPECS)
     assert decisions.set_index("model_name")["signal"].to_dict() == {
         "winprob_logistic_evfilter": False,
+        "market_momentum_logistic": True,
         "market_gettoplive_logistic": True,
         "market_only_logistic": True,
         "gettoplive_kill_mom_favorite_hold_rule": False,
@@ -69,7 +71,7 @@ def test_score_paper_decisions_logs_paper_validation_suite():
 def test_paper_specs_use_active_strategy_contract():
     assert PAPER_MODEL_SPECS == list(PAPER_MARKET_ANCHOR_SPECS)
     assert PAPER_DECISION_MODEL_SPECS == list(PAPER_DECISION_SPECS)
-    assert len(PAPER_MODEL_SPECS) == 4
+    assert len(PAPER_MODEL_SPECS) == 5
     assert len(PAPER_RULE_SPECS) == 6
     assert PAPER_MODEL_SPECS[0].model_name == "winprob_logistic_evfilter"
     assert PAPER_MODEL_SPECS[0].entry_threshold == 0.05
@@ -79,11 +81,14 @@ def test_paper_specs_use_active_strategy_contract():
     assert PAPER_MODEL_SPECS[0].max_ask == 0.50
     assert PAPER_MODEL_SPECS[0].min_game_time_sec == 900
     assert PAPER_MODEL_SPECS[0].min_side_mom_100 == 0.0
-    assert list(PAPER_MODEL_SPECS[: len(ACTIVE_MARKET_ANCHOR_SPECS)]) == list(ACTIVE_MARKET_ANCHOR_SPECS)
-    assert list(
-        PAPER_MODEL_SPECS[len(ACTIVE_MARKET_ANCHOR_SPECS) : len(ACTIVE_MARKET_ANCHOR_SPECS) + len(BENCHMARK_MARKET_ANCHOR_SPECS)]
-    ) == list(BENCHMARK_MARKET_ANCHOR_SPECS)
+    active_end = len(ACTIVE_MARKET_ANCHOR_SPECS)
+    momentum_end = active_end + len(MOMENTUM_SHADOW_MARKET_ANCHOR_SPECS)
+    benchmark_end = momentum_end + len(BENCHMARK_MARKET_ANCHOR_SPECS)
+    assert list(PAPER_MODEL_SPECS[:active_end]) == list(ACTIVE_MARKET_ANCHOR_SPECS)
+    assert list(PAPER_MODEL_SPECS[active_end:momentum_end]) == list(MOMENTUM_SHADOW_MARKET_ANCHOR_SPECS)
+    assert list(PAPER_MODEL_SPECS[momentum_end:benchmark_end]) == list(BENCHMARK_MARKET_ANCHOR_SPECS)
     assert list(PAPER_MODEL_SPECS[-len(CONTROL_MARKET_ANCHOR_SPECS) :]) == list(CONTROL_MARKET_ANCHOR_SPECS)
+    assert MOMENTUM_SHADOW_MARKET_ANCHOR_SPECS[0].model_name == "market_momentum_logistic"
     assert BENCHMARK_MARKET_ANCHOR_SPECS[0].model_name == "market_gettoplive_logistic"
     rule = PAPER_RULE_SPECS[0]
     assert rule.model_name == "gettoplive_kill_mom_favorite_hold_rule"
