@@ -55,6 +55,18 @@ ACTIVE_MARKET_ANCHOR_SPECS = (
         min_game_time_sec=600,
         min_side_mom_100=0.0,
     ),
+    StrategySpec(
+        model_name="winprob_logistic_evfilter",
+        strategy_name="paper_winprob_logistic_evfilter_mapequiv_ask50_85_e12_gt900_mom100nonneg_shadow",
+        candidate_group="primary_shadow",
+        entry_threshold=0.12,
+        score_kind="win_prob_2c",
+        market_scopes=ACTIVE_MARKET_EQUIVALENT_SCOPES,
+        min_ask=0.50,
+        max_ask=0.85,
+        min_game_time_sec=900,
+        min_side_mom_100=0.0,
+    ),
 )
 
 

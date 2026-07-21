@@ -21,6 +21,8 @@ class ExposureLimit:
     block_opposite_side_strategy: bool = True
     block_opposite_side_portfolio: bool = True
     exposure_limit_version: str = "v2"
+    dynamic_sizing: str | None = None
+    virtual_bankroll: float = 100.0
 
 def canonical_game_number(val: Any) -> str:
     if pd.isna(val) or val == "":
@@ -46,15 +48,23 @@ def _generate_default_limits() -> dict[str, ExposureLimit]:
     for spec in PAPER_DECISION_SPECS:
         strat = spec.strategy_name
         group = getattr(spec, "candidate_group", "")
-        if group == "control":
-            # No execution for control group
-            limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=0)
+        
+        dyn_sizing = None
+        max_shares = 50.0
+        if "winprob" in strat:
+            dyn_sizing = "quarter_kelly"
+        elif "favorite_hold_v2" in strat:
+            max_shares = 5.0
+            
+        if group == "control" or "favorite_hold_v2" in strat:
+            # No execution for control group and disabled strategies
+            limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=0, dynamic_sizing=dyn_sizing)
         elif group in ("primary", "gettoplive_candidate"):
-            limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=1, block_opposite_side_portfolio=True)
+            limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=1, block_opposite_side_portfolio=True, max_shares_per_entry=max_shares, max_total_shares_per_map=max_shares, max_total_notional_per_map=25.0, dynamic_sizing=dyn_sizing)
         elif group == "benchmark":
-            limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=1, block_opposite_side_portfolio=False)
+            limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=1, block_opposite_side_portfolio=False, max_shares_per_entry=max_shares, max_total_shares_per_map=max_shares, max_total_notional_per_map=25.0, dynamic_sizing=dyn_sizing)
         else:
-            limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=1)
+            limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=1, max_shares_per_entry=max_shares, max_total_shares_per_map=max_shares, max_total_notional_per_map=25.0, dynamic_sizing=dyn_sizing)
     return limits
 
 DEFAULT_LIMITS = _generate_default_limits()
@@ -112,8 +122,23 @@ class ExposureManager:
         existing = self.positions_by_map.get(map_id, [])
         strat_existing = [p for p in existing if p["strategy_name"] == strategy]
         
-        shares = limit.max_shares_per_entry if limit else 1.0
         ask = float(row.get("ask", 0.0)) if row.get("ask") is not None else 0.0
+        
+        shares = 1.0
+        if limit:
+            if limit.dynamic_sizing == "quarter_kelly":
+                fair_prob = float(row.get("fair_prob", 0.0))
+                c_slip = ask + 0.02
+                edge = fair_prob - c_slip
+                if edge > 0 and fair_prob > 0 and ask > 0 and c_slip < 1.0:
+                    kelly_pct = min(max((edge / (1.0 - c_slip)) * 0.25, 0.0), 0.10)
+                    target_notional = limit.virtual_bankroll * kelly_pct
+                    shares = target_notional / ask
+                else:
+                    shares = 0.0
+            else:
+                shares = limit.max_shares_per_entry
+                
         notional = shares * ask
         
         # Calculate SHA1 for deterministic position_id

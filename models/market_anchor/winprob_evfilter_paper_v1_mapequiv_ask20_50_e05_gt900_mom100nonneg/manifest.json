@@ -1,6 +1,6 @@
 {
   "executable_path": "datasets/clean_executable_backtest_dataset/clean_backtest_side_snapshots.parquet",
-  "frozen_at_ns": 1783605616956095154,
+  "frozen_at_ns": 1784613441481136369,
   "model_version": "winprob_evfilter_paper_v1_mapequiv_ask20_50_e05_gt900_mom100nonneg",
   "models": {
     "market_gettoplive_logistic": {
@@ -91,6 +91,24 @@
       "model_name": "winprob_logistic_evfilter",
       "score_kind": "win_prob_2c",
       "strategy_name": "paper_winprob_logistic_evfilter_mapequiv_ask20_50_e05_gt600_mom100nonneg_shadow"
+    },
+    {
+      "candidate_group": "primary_shadow",
+      "deterministic_rule": false,
+      "entry_threshold": 0.12,
+      "market_scopes": [
+        "map_winner_explicit",
+        "series_decider_equivalent"
+      ],
+      "max_ask": 0.85,
+      "max_source_update_age_sec": null,
+      "min_ask": 0.5,
+      "min_game_time_sec": 900,
+      "min_side_kill_mom": null,
+      "min_side_mom_100": 0.0,
+      "model_name": "winprob_logistic_evfilter",
+      "score_kind": "win_prob_2c",
+      "strategy_name": "paper_winprob_logistic_evfilter_mapequiv_ask50_85_e12_gt900_mom100nonneg_shadow"
     },
     {
       "candidate_group": "benchmark",
