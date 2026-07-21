@@ -11,10 +11,11 @@ that cannot start lands in `failed` instead of hammering silently.
 ## Install
 
 ```sh
-cp deploy/systemd/*.service ~/.config/systemd/user/
+cp deploy/systemd/*.service deploy/systemd/*.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now dota2-gc dota2-live dota2-settle \
     dota2-paper dota2-settle-decisions dota2-positions dota2-exits
+systemctl --user enable --now dota2-compact.timer dota2-gc-watchdog.timer
 ```
 
 ## Order
@@ -41,6 +42,15 @@ python -m dota2bot runtime status --format text   # exits non-zero when blind
 
 `runtime` is a read-only health check here; systemd owns the processes. It
 refuses to start a loop that systemd is already running.
+
+## Watchdog
+
+The GC daemon can stay alive while silently disconnected from Steam: on
+2026-07-21 it logged "disconnected from Steam" / "GC went not-ready" and never
+recovered on its own, and `Restart=on-failure` is blind to this because the
+process never exits. `dota2-gc-watchdog.timer` runs `scripts/gc_watchdog.py`
+every 2 minutes; it restarts `dota2-gc.service` and `dota2-live.service`
+whenever `dota2bot runtime status` reports unhealthy.
 
 ## Credentials
 

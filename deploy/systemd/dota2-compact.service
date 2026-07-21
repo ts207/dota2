@@ -1,0 +1,15 @@
+[Unit]
+Description=Dota2 Bot – Nightly Log Compaction
+# Runs after the bot has been collecting data all day.
+# Safe to run while services are running: compact_logs.py only operates on
+# part-*.parquet files, and live-log always writes new names.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/tstuv/dota2
+ExecStart=/home/tstuv/dota2/.venv/bin/python scripts/compact_logs.py \
+    --logs-root logs \
+    --min-files 50
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dota2-compact

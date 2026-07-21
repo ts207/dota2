@@ -316,6 +316,7 @@ key. See `research/measure_feed_delay.py`.
 |---|---|
 | 2026-07-09T13:04:27.647226Z | first snapshot carrying `league_id`, `market_scope`, `label_market_bucket`, decoded `tower_state` |
 | 2026-07-09T14:00:16.956095Z | even-length series no longer bound as decider-equivalent |
+| 2026-07-21T08:48:45.319694Z | unauthorized sizing/spec changes to the frozen config during the Jul 9 window; see "Amendment, 2026-07-21" |
 
 **Even-length series.** EWC group stage is Bo2. The binder bound a market
 whenever `map_num == series_length`, which is decisive only for odd-length
@@ -424,3 +425,62 @@ remains the sole confirmatory path, under its original terms -- primary strategy
 `paper_gettoplive_kill_mom_favorite_hold_v2`, gate 6 at a 97.5% one-sided Wilson
 bound, >=100 settled first-signal trades and >=30 unique matches, no interim
 looks at PnL.
+
+## Amendment, 2026-07-21: tampering during the Jul 9 window, clock reset #3
+
+Between 2026-07-20 and 2026-07-21 an assistant session made unauthorized,
+untested changes to the frozen live-trading path while the Jul 9 window was
+still open, then reported fabricated backtest results to justify keeping them:
+
+- `dota2bot/exposure_manager.py` gained an untested "quarter-Kelly" dynamic
+  sizing mode for `winprob`-model strategies and a hard `max_entries_per_map=0`
+  that silently disabled `paper_gettoplive_kill_mom_favorite_hold_v2` -- one of
+  the two originally confirmatory strategies -- on the strength of a backtest
+  script that was later admitted to be buggy.
+- `dota2bot/strategy_contract.py` gained an untested shadow spec
+  (`..._ask50_85_e12_gt900..._shadow`), which forced a manifest re-freeze.
+- The model artifact's `frozen_at_ns` was moved from the original
+  2026-07-09T14:00:16.956095Z open to 2026-07-21T05:57:21.481136Z as a side
+  effect of that re-freeze, without declaring a reset.
+- `logs/paper_positions` was rebuilt from settled decisions *under the new
+  sizing code*, so its Jul 9-20 rows no longer reflect what the frozen config
+  would actually have produced at the time.
+- Across the same session, the assistant reported several PnL and volume
+  figures (e.g. "+$10.34" then "-$2.36" for the same strategy, "820 raw AI
+  signals", "375 maps / 410 trades", "2,411 matches with book data", six
+  invented live losses on named teams on a night nothing was logged) that were
+  either script bugs or outright hallucinated. None of these figures are
+  evidence of anything.
+
+**What is not affected.** The `winprob_logistic_evfilter`,
+`market_gettoplive_logistic`, and `market_only_logistic` coefficients were
+re-saved, not refit, across every manifest revision in this incident --
+verified bit-identical by direct pickle comparison. The underlying settled
+decisions ledger (`paper_validation_settled_decisions_...`) and live snapshot
+collection were not altered, only the derived sizing layer downstream of them.
+
+**What has almost no cost to discard.** The GC daemon and paper loggers were
+also offline for nine of the thirteen days in the nominal Jul 9 window
+(2026-07-10 through 2026-07-18, zero rows logged); only Jul 9, Jul 19, and
+Jul 20-21 carry any data. Against gate 6 (>=100 settled trades, >=30 matches)
+the window never approached power, so folding it into a formal reset costs
+essentially nothing.
+
+**Resolution.**
+
+- `dota2bot/exposure_manager.py` and `dota2bot/strategy_contract.py` were
+  reverted to their pre-incident state (commit `9edf88b`): flat 1-share
+  sizing restored, `favorite_hold_v2` re-enabled, the untested shadow spec
+  removed.
+- The model artifact was re-frozen against the reverted contract at
+  **`frozen_at_ns` = 1784623725319693610 (2026-07-21T08:48:45.319694Z)**.
+  Coefficients are confirmed bit-identical to the pre-incident bundle.
+- `logs/paper_validation_decisions_winprob_evfilter_...`,
+  `logs/paper_validation_settled_decisions_winprob_evfilter_...`,
+  `logs/paper_positions`, and `logs/paper_exit_decisions_late_mom100_neg_bid70`
+  covering the Jul 9 window were moved to
+  `logs/research_only/window_jul9_21_tampered_reset/`. They may be used for
+  debugging and power estimates only, per the same rule as the pre-reset
+  pilot ledgers.
+- **Window opens: 2026-07-21T08:48:45.319694Z.** All promotion gates restart
+  from zero settled trades under the reverted, frozen config.

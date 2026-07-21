@@ -1,0 +1,12 @@
+[Unit]
+Description=Dota2 Bot – GC Feed Watchdog Timer
+
+[Timer]
+# Observed 2026-07-21: the GC daemon dropped from Steam twice within ~5
+# minutes of each other, so a short interval matters for data continuity.
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Dota2 Bot – Nightly Log Compaction Timer
+
+[Timer]
+# Run every night at 03:00 local time
+OnCalendar=*-*-* 03:00:00
+# Also fire once on boot if the last run was missed (e.g. machine was off)
+Persistent=true
+Unit=dota2-compact.service
+
+[Install]
+WantedBy=timers.target

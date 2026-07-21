@@ -1,0 +1,17 @@
+[Unit]
+Description=Dota2 Bot – GC Feed Watchdog (restart on silent GC disconnect)
+# The GC daemon can stay alive while disconnected from Steam: on 2026-07-21 it
+# logged "disconnected from Steam" / "GC went not-ready" at 16:26 and never
+# recovered on its own, with `Restart=on-failure` blind to it because the
+# process never exited. This unit runs on a timer and restarts dota2-gc +
+# dota2-live whenever `dota2bot runtime status` reports unhealthy.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/tstuv/dota2
+EnvironmentFile=/home/tstuv/dota2/.env
+Environment=PYTHONPATH=/home/tstuv/dota2
+ExecStart=/home/tstuv/dota2/.venv/bin/python scripts/gc_watchdog.py --logs-root logs
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dota2-gc-watchdog
