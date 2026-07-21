@@ -225,7 +225,10 @@ Each confirmatory strategy must pass all gates independently:
 - Wilson lower bound uses 97.5% one-sided confidence because two confirmatory
   strategies are tested;
 - no single match contributes more than 25% of total positive PnL;
-- no league or market bucket concentration violates the limits in `goal.md`;
+- no single league or market bucket contributes more than 25% of total
+  positive PnL (same ceiling as the single-match rule above; this used to
+  point at `goal.md`, which never defined a number and is now removed as
+  stale);
 - no unresolved settlement, map-number, or market-binding bug materially affects
   any confirmatory trade.
 
