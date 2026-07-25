@@ -42,6 +42,23 @@ from .gettoplive_markout_report import (
     run_gettoplive_markout_report,
 )
 from .live_logger import add_live_args, run_live_logger
+from .microstructure_recorder import add_microstructure_args, run_microstructure_logger
+from .microstructure_reaction import (
+    add_reaction_report_args,
+    format_reaction_report,
+    parse_horizons_ms,
+    run_reaction_report,
+)
+from .microstructure_quality import (
+    add_microstructure_quality_args,
+    format_microstructure_quality_report,
+    run_microstructure_quality_report,
+)
+from .maker_fill_simulator import (
+    add_maker_fill_args,
+    format_maker_fill_report,
+    run_maker_fill_report,
+)
 from .paper_strategy_logger import (
     add_freeze_paper_model_args,
     add_paper_log_args,
@@ -94,6 +111,30 @@ def main() -> None:
 
     live = sub.add_parser("live-log", help="log live Polymarket books and optional Steam TopLive state")
     add_live_args(live)
+
+    microstructure = sub.add_parser(
+        "microstructure-log",
+        help="record full-depth Polymarket WebSocket events for maker research",
+    )
+    add_microstructure_args(microstructure)
+
+    reaction = sub.add_parser(
+        "microstructure-reaction-report",
+        help="measure subsecond GC-detection to valid reconstructed-book reactions",
+    )
+    add_reaction_report_args(reaction)
+
+    quality = sub.add_parser(
+        "microstructure-quality-report",
+        help="audit reconstructed-book continuity, timing, and metadata coverage",
+    )
+    add_microstructure_quality_args(quality)
+
+    maker_fill = sub.add_parser(
+        "maker-fill-report",
+        help="simulate passive queue fills under three conservative scenarios",
+    )
+    add_maker_fill_args(maker_fill)
 
     audit = sub.add_parser("audit-logs", help="summarize live parquet log quality")
     add_audit_args(audit)
@@ -184,6 +225,53 @@ def main() -> None:
             )
         )
         print(json.dumps(result, indent=2, sort_keys=True))
+    elif args.command == "microstructure-log":
+        import asyncio
+
+        result = asyncio.run(
+            run_microstructure_logger(
+                logs_root=Path(args.logs_root),
+                markets_path=Path(args.markets),
+                token_ids=args.token_id,
+                discover_dota=args.discover_dota,
+                max_tokens=args.max_tokens,
+                heartbeat_sec=args.heartbeat_sec,
+                rest_reconcile_sec=args.rest_reconcile_sec,
+                subscription_refresh_sec=args.subscription_refresh_sec,
+                flush_interval_sec=args.flush_interval_sec,
+                reconnect_max_sec=args.reconnect_max_sec,
+                max_events=args.max_events,
+                ws_url=args.ws_url,
+            )
+        )
+        print(json.dumps(result, indent=2, sort_keys=True))
+    elif args.command == "microstructure-reaction-report":
+        result = run_reaction_report(
+            logs_root=Path(args.logs_root),
+            horizons_ms=parse_horizons_ms(args.horizons_ms),
+            min_networth_jump=args.min_networth_jump,
+            max_state_age_ms=args.max_state_age_ms,
+        )
+        rendered = format_reaction_report(result, args.format)
+        if args.output:
+            Path(args.output).write_text(rendered, encoding="utf-8")
+        print(rendered)
+    elif args.command == "microstructure-quality-report":
+        result = run_microstructure_quality_report(logs_root=Path(args.logs_root))
+        rendered = format_microstructure_quality_report(result, args.format)
+        if args.output:
+            Path(args.output).write_text(rendered, encoding="utf-8")
+        print(rendered)
+    elif args.command == "maker-fill-report":
+        result = run_maker_fill_report(
+            logs_root=Path(args.logs_root),
+            orders_path=Path(args.orders),
+            optimistic_cancellation_fraction=args.optimistic_cancellation_fraction,
+        )
+        rendered = format_maker_fill_report(result, args.format)
+        if args.output:
+            Path(args.output).write_text(rendered, encoding="utf-8")
+        print(rendered)
     elif args.command == "audit-logs":
         print(
             run_audit_logs(

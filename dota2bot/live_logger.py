@@ -344,6 +344,8 @@ def _side_rows_for_game(
                 "opposing_token_id": market.get("opposing_token_id"),
                 "received_at_utc": game.get("received_at_utc"),
                 "received_at_ns": game.get("received_at_ns"),
+                "received_monotonic_ns": game.get("received_monotonic_ns"),
+                "clock_boot_id": game.get("clock_boot_id"),
                 "game_time_sec": game.get("game_time_sec"),
                 "book_received_at_utc": book.get("received_at_utc"),
                 "book_received_at_ns": book.get("received_at_ns"),
@@ -463,7 +465,11 @@ def _annotate_state_changes(
             game["seconds_since_state_change"] = None
             continue
         try:
-            received_ns = int(game.get("received_at_ns"))
+            received_ns = int(
+                game.get("received_monotonic_ns")
+                if game.get("received_monotonic_ns") is not None
+                else game.get("received_at_ns")
+            )
         except (TypeError, ValueError):
             game["state_changed"] = None
             game["seconds_since_state_change"] = None

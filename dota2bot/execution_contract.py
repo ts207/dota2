@@ -18,7 +18,9 @@ SETTLEMENT_POLICY_VERSION = "binary_settlement_v1"
 
 IMPLEMENTATION_FILES = (
     "dota2bot/execution_contract.py",
+    "dota2bot/execution_costs.py",
     "dota2bot/exposure_manager.py",
+    "dota2bot/family_registry.py",
     "dota2bot/live_logger.py",
     "dota2bot/live_sources.py",
     "dota2bot/paper_exit_logger.py",
@@ -40,6 +42,7 @@ def build_execution_contract(
     exit_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from .exposure_manager import DEFAULT_LIMITS
+    from .execution_costs import FEE_MODEL_VERSION
     from .paper_strategy_logger import (
         DEFAULT_ELIGIBILITY_MODE,
         MODEL_BUNDLE_FILENAME,
@@ -50,6 +53,12 @@ def build_execution_contract(
     from .strategy_contract import (
         ACTIVE_MARKET_EQUIVALENT_SCOPES,
         PAPER_DECISION_SPECS,
+        SYSTEM_EXECUTION_MODE,
+    )
+    from .family_registry import (
+        FAMILY_REGISTRY_RELATIVE_PATH,
+        load_family_registry,
+        registry_sha256,
     )
 
     root = repository_root or Path(__file__).resolve().parents[1]
@@ -81,6 +90,7 @@ def build_execution_contract(
     }
     return {
         "schema_version": CONTRACT_SCHEMA_VERSION,
+        "system_execution_mode": SYSTEM_EXECUTION_MODE,
         "validation_epoch_id": manifest.get("validation_epoch_id"),
         "validation_status": manifest.get("validation_status"),
         "source_commit": manifest.get("source_commit"),
@@ -89,6 +99,11 @@ def build_execution_contract(
             "manifest": normalized_manifest,
         },
         "strategies": [_json_safe(asdict(spec)) for spec in PAPER_DECISION_SPECS],
+        "strategy_families": {
+            "path": str(FAMILY_REGISTRY_RELATIVE_PATH),
+            "sha256": registry_sha256(repository_root=root),
+            "registry": load_family_registry(repository_root=root),
+        },
         "features": {
             "schema_version": FEATURE_SCHEMA_VERSION,
             "implementation_hashes": implementation_hashes,
@@ -108,6 +123,13 @@ def build_execution_contract(
             "price": "best_ask",
             "stress_slippage": 0.02,
             "stale_or_non_executable": "reject",
+            "fee_model_version": FEE_MODEL_VERSION,
+            "fee_parameter_source": "GET /clob-markets/{condition_id}",
+            "fee_curve": "shares * fee_rate * (price * (1 - price)) ** fee_exponent",
+            "maker_fee": 0.0,
+            "tick_size": "market_specific",
+            "minimum_order_size": "market_specific",
+            "taker_order_delay": "market_specific",
         },
         "exit_execution": effective_exit,
         "exposure": {

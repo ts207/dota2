@@ -17,24 +17,26 @@ python scripts/install_systemd_units.py \
     --python "$PWD/.venv/bin/python" \
     --env-file "$PWD/.env"
 systemctl --user daemon-reload
-systemctl --user enable --now dota2-gc dota2-live dota2-settle \
-    dota2-paper dota2-settle-decisions dota2-positions dota2-exits
+systemctl --user enable --now dota2-gc dota2-live dota2-microstructure dota2-settle
 systemctl --user enable --now dota2-compact.timer dota2-gc-watchdog.timer
 ```
 
 ## Order
 
-`dota2-gc` is the game-state feed and everything depends on it. `dota2-live`
+`dota2-gc` is the game-state feed and `dota2-live`
 declares `Requires=dota2-gc.service`: without the Game Coordinator the logger
 polls order books with no idea what is happening in the games, which is exactly
 the outage of 2026-07-05.
 
 ```
 dota2-gc  ->  dota2-live  ->  dota2-settle
-                          ->  dota2-paper  ->  dota2-settle-decisions
-                                                 ->  dota2-positions
-                                                       ->  dota2-exits
+network   ->  dota2-microstructure
 ```
+
+The repository is currently `RESEARCH_ONLY`. Do not enable `dota2-paper`,
+`dota2-settle-decisions`, `dota2-positions`, or `dota2-exits` until a new
+family clears the preregistered historical gates and the frozen contract is
+explicitly switched to forward validation.
 
 ## Checking health
 

@@ -10,6 +10,9 @@ ACTIVE_MARKET_ANCHOR_ELIGIBILITY_MODE = "live_executable"
 ACTIVE_MARKET_EQUIVALENT_SCOPES = ("map_winner_explicit", "series_decider_equivalent")
 ACTIVE_PAPER_DECISIONS_NAME = "paper_validation_decisions_winprob_evfilter_mapequiv_ask20_50_e05_gt900_mom100nonneg"
 ACTIVE_SETTLED_PAPER_DECISIONS_NAME = "paper_validation_settled_decisions_winprob_evfilter_mapequiv_ask20_50_e05_gt900_mom100nonneg"
+EXECUTION_MODE_RESEARCH_ONLY = "RESEARCH_ONLY"
+EXECUTION_MODE_FORWARD_VALIDATION = "FORWARD_VALIDATION"
+SYSTEM_EXECUTION_MODE = EXECUTION_MODE_RESEARCH_ONLY
 
 
 @dataclass(frozen=True)
@@ -136,7 +139,7 @@ PAPER_RULE_SPECS = (
         min_side_kill_mom=1.0,
         max_source_update_age_sec=5.0,
         deterministic_rule=True,
-        execution_role="shadow",
+        execution_role="disabled",
     ),
     StrategySpec(
         model_name="gettoplive_kill_mom_favorite_hold_rule",
@@ -151,7 +154,7 @@ PAPER_RULE_SPECS = (
         min_side_mom_100=0.0,
         max_source_update_age_sec=5.0,
         deterministic_rule=True,
-        execution_role="confirmatory",
+        execution_role="disabled",
     ),
     StrategySpec(
         model_name="gettoplive_kill_mom_favorite_hold_rule",
@@ -166,7 +169,7 @@ PAPER_RULE_SPECS = (
         min_game_time_sec=600,
         max_source_update_age_sec=10.0,
         deterministic_rule=True,
-        execution_role="shadow",
+        execution_role="disabled",
     ),
     StrategySpec(
         model_name="gettoplive_kill_mom_benchmark_confirm_rule",
@@ -180,7 +183,7 @@ PAPER_RULE_SPECS = (
         min_side_kill_mom=1.0,
         max_source_update_age_sec=5.0,
         deterministic_rule=True,
-        execution_role="shadow",
+        execution_role="disabled",
     ),
     StrategySpec(
         model_name="gettoplive_kill_mom_favorite_hold_rule",
@@ -195,7 +198,7 @@ PAPER_RULE_SPECS = (
         min_game_time_sec=600,
         max_source_update_age_sec=10.0,
         deterministic_rule=True,
-        execution_role="shadow",
+        execution_role="disabled",
     ),
     StrategySpec(
         model_name="gettoplive_kill_mom_favorite_hold_rule",
@@ -209,7 +212,7 @@ PAPER_RULE_SPECS = (
         max_source_update_age_sec=5.0,
         deterministic_rule=True,
         tiered_kill_mom=True,
-        execution_role="shadow",
+        execution_role="disabled",
     ),
 )
 
@@ -231,9 +234,28 @@ EXECUTION_ROLES = ("confirmatory", "shadow", "control", "disabled")
 CONFIRMATORY_SPECS = tuple(
     spec for spec in PAPER_DECISION_SPECS if spec.execution_role == "confirmatory"
 )
-if len(CONFIRMATORY_SPECS) != 1:
+expected_confirmatory_count = 0 if SYSTEM_EXECUTION_MODE == EXECUTION_MODE_RESEARCH_ONLY else 1
+if len(CONFIRMATORY_SPECS) != expected_confirmatory_count:
     raise RuntimeError(
-        f"exactly one confirmatory strategy is required, got {len(CONFIRMATORY_SPECS)}"
+        f"{SYSTEM_EXECUTION_MODE} requires {expected_confirmatory_count} confirmatory "
+        f"strategies, got {len(CONFIRMATORY_SPECS)}"
     )
+
+if SYSTEM_EXECUTION_MODE == EXECUTION_MODE_RESEARCH_ONLY:
+    from .family_registry import failed_strategy_names
+
+    failed = failed_strategy_names()
+    kill_momentum = {spec.strategy_name for spec in PAPER_RULE_SPECS}
+    if failed != kill_momentum:
+        raise RuntimeError(
+            "failed-family registry and deterministic kill-momentum specs diverged: "
+            f"registry_only={sorted(failed - kill_momentum)}, "
+            f"spec_only={sorted(kill_momentum - failed)}"
+        )
+    not_disabled = sorted(
+        spec.strategy_name for spec in PAPER_RULE_SPECS if spec.execution_role != "disabled"
+    )
+    if not_disabled:
+        raise RuntimeError(f"failed strategies must be disabled: {not_disabled}")
 
 ACTIVE_MARKET_ANCHOR_MODEL_NAMES = tuple(spec.model_name for spec in ACTIVE_MARKET_ANCHOR_SPECS)

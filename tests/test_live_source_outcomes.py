@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import asyncio
 
-from dota2bot.live_sources import fetch_active_gamma_markets, fetch_clob_book
+from dota2bot.live_sources import (
+    fetch_active_gamma_markets,
+    fetch_clob_book,
+    fetch_clob_market_info,
+)
 
 
 class FakeResponse:
@@ -83,7 +87,52 @@ def test_clob_success_preserves_book_and_latency():
     assert result.status == "ok"
     assert result.payload["best_bid"] == 0.40
     assert result.payload["best_ask"] == 0.42
+    assert result.payload["bid_level_count"] == 1
+    assert result.payload["ask_level_count"] == 1
+    assert result.payload["bids_json"] == '[{"price":0.4,"size":10.0}]'
     assert result.latency_ms is not None
+
+
+def test_clob_market_info_normalizes_dynamic_execution_parameters():
+    result = asyncio.run(
+        fetch_clob_market_info(
+            FakeSession(
+                [
+                    FakeResponse(
+                        payload={
+                            "t": [
+                                {"t": "yes-token", "o": "Yes"},
+                                {"t": "no-token", "o": "No"},
+                            ],
+                            "mos": 5,
+                            "mts": 0.01,
+                            "mbf": 0,
+                            "tbf": 0,
+                            "fd": {"r": 0.05, "e": 1, "to": True},
+                            "rfqe": False,
+                            "itode": True,
+                            "ibce": True,
+                            "oas": 2,
+                        }
+                    )
+                ]
+            ),
+            "condition",
+        )
+    )
+
+    assert result.ok is True
+    assert result.payload["condition_id"] == "condition"
+    assert result.payload["minimum_order_size"] == 5
+    assert result.payload["minimum_tick_size"] == 0.01
+    assert result.payload["fee_rate"] == 0.05
+    assert result.payload["fee_exponent"] == 1
+    assert result.payload["taker_only"] is True
+    assert result.payload["taker_order_delay_enabled"] is True
+    assert result.payload["tokens"][0] == {
+        "token_id": "yes-token",
+        "outcome": "Yes",
+    }
 
 
 def test_gamma_malformed_payload_is_typed():

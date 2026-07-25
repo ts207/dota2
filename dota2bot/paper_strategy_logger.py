@@ -48,6 +48,7 @@ DEFAULT_ELIGIBILITY_MODE = ACTIVE_MARKET_ANCHOR_ELIGIBILITY_MODE
 HISTORICAL_RESEARCH_ELIGIBILITY_MODE = "historical_research"
 ELIGIBILITY_MODES = {DEFAULT_ELIGIBILITY_MODE, HISTORICAL_RESEARCH_ELIGIBILITY_MODE}
 VALIDATION_STATUS_ACTIVE = "ACTIVE"
+VALIDATION_STATUS_RESEARCH_ONLY = "RESEARCH_ONLY"
 VALIDATION_STATUS_VOID_TECHNICAL = "VOID_TECHNICAL"
 MAX_FEATURE_HISTORY_SEC = 600.0
 
@@ -156,6 +157,13 @@ def train_and_save_paper_model_bundle(
     artifact_dir: Path = DEFAULT_MODEL_ARTIFACT_DIR,
     specs: list[PaperModelSpec] | None = None,
 ) -> dict[str, Any]:
+    from .strategy_contract import EXECUTION_MODE_RESEARCH_ONLY, SYSTEM_EXECUTION_MODE
+
+    if SYSTEM_EXECUTION_MODE == EXECUTION_MODE_RESEARCH_ONLY:
+        raise ValueError(
+            "cannot create a new forward-validation freeze while system mode is RESEARCH_ONLY; "
+            "promote a preregistered family through the historical gates first"
+        )
     bundle = train_paper_model_bundle(executable_path=executable_path, specs=specs)
     return save_paper_model_bundle(bundle, artifact_dir=artifact_dir, executable_path=executable_path)
 

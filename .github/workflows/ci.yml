@@ -36,6 +36,10 @@ jobs:
           tests/test_exposure_manager.py
           tests/test_compact_logs.py
           tests/test_live_source_outcomes.py
+          tests/test_book_reconstruction.py
+          tests/test_microstructure_quality.py
+          tests/test_microstructure_reaction.py
+          tests/test_maker_fill_simulator.py
           tests/test_systemd_templates.py
 
   live-stack-import:

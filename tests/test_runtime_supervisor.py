@@ -40,7 +40,7 @@ def test_runtime_start_is_idempotent_when_pid_is_running(tmp_path: Path, monkeyp
 
     result = run_runtime_command(action="start", logs_root=tmp_path)
 
-    assert result["artifact"] == {"valid": True}
+    assert result["artifact"] is None
     assert result["processes"] == [
         {
             "name": "demo",
@@ -127,18 +127,21 @@ def test_identity_token_distinguishes_module_loops_from_scripts():
     assert _identity_token(script_loop) == "gc_daemon.py"
 
 
-def test_runtime_start_fails_before_launch_when_artifact_is_invalid(tmp_path: Path, monkeypatch):
+def test_runtime_start_does_not_require_validation_artifact_in_research_only(tmp_path: Path, monkeypatch):
     spec = RuntimeProcess("demo", "demo.pid", "demo.out", ("demo",))
     monkeypatch.setattr("dota2bot.runtime_supervisor.runtime_processes", lambda logs_root: (spec,))
+    monkeypatch.setattr("dota2bot.runtime_supervisor._is_running", lambda pid, process=None: pid == 12345)
+    monkeypatch.setattr("dota2bot.runtime_supervisor._external_pids", lambda process, *, exclude=None: [])
     monkeypatch.setattr(
         "dota2bot.runtime_supervisor.validate_paper_model_artifact",
         lambda **_: (_ for _ in ()).throw(FileNotFoundError("missing artifact")),
     )
+    (tmp_path / "demo.pid").write_text("12345", encoding="utf-8")
 
-    with pytest.raises(FileNotFoundError, match="missing artifact"):
-        run_runtime_command(action="start", logs_root=tmp_path)
+    result = run_runtime_command(action="start", logs_root=tmp_path)
 
-    assert not (tmp_path / "demo.pid").exists()
+    assert result["artifact"] is None
+    assert result["processes"][0]["running"] is True
 
 
 def test_zero_live_games_is_a_healthy_idle_cycle(tmp_path: Path):

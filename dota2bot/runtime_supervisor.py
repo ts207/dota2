@@ -23,6 +23,7 @@ except AttributeError:
 from .paper_strategy_logger import DEFAULT_MODEL_ARTIFACT_DIR, validate_paper_model_artifact
 from .paper_exit_logger import DEFAULT_OUTPUT_NAME as DEFAULT_EXIT_OUTPUT_NAME
 from .strategy_contract import ACTIVE_PAPER_DECISIONS_NAME, ACTIVE_SETTLED_PAPER_DECISIONS_NAME
+from .strategy_contract import EXECUTION_MODE_RESEARCH_ONLY, SYSTEM_EXECUTION_MODE
 from .table_lock import table_lock
 
 
@@ -43,7 +44,7 @@ class RuntimeProcess:
 
 def runtime_processes(logs_root: Path) -> tuple[RuntimeProcess, ...]:
     logs = str(logs_root)
-    return (
+    processes = (
         RuntimeProcess(
             name="live-log",
             pid_file="live_logger.pid",
@@ -74,6 +75,24 @@ def runtime_processes(logs_root: Path) -> tuple[RuntimeProcess, ...]:
                 "--loop",
                 "--interval-sec",
                 "120",
+            ),
+        ),
+        RuntimeProcess(
+            name="microstructure-log",
+            pid_file="microstructure_logger.pid",
+            log_file="microstructure_logger.out",
+            args=(
+                sys.executable,
+                "-m",
+                "dota2bot",
+                "microstructure-log",
+                "--discover-dota",
+                "--logs-root",
+                logs,
+                "--rest-reconcile-sec",
+                "60",
+                "--subscription-refresh-sec",
+                "300",
             ),
         ),
         RuntimeProcess(
@@ -166,6 +185,15 @@ def runtime_processes(logs_root: Path) -> tuple[RuntimeProcess, ...]:
             ),
         ),
     )
+    if SYSTEM_EXECUTION_MODE == EXECUTION_MODE_RESEARCH_ONLY:
+        collection_names = {
+            "live-log",
+            "settle-live",
+            "microstructure-log",
+            "gc-daemon",
+        }
+        return tuple(process for process in processes if process.name in collection_names)
+    return processes
 
 
 def _newest_part(directory: Path) -> Path | None:
@@ -273,15 +301,30 @@ def run_runtime_command(*, action: str, logs_root: Path = Path("logs"), wait_sec
             "healthy": healthy,
         }
     if action == "start":
-        artifact = validate_paper_model_artifact(artifact_dir=DEFAULT_MODEL_ARTIFACT_DIR)
-        return {"action": action, "artifact": artifact, "processes": [_start(process, logs_root) for process in processes]}
+        artifact = None
+        if SYSTEM_EXECUTION_MODE != EXECUTION_MODE_RESEARCH_ONLY:
+            artifact = validate_paper_model_artifact(artifact_dir=DEFAULT_MODEL_ARTIFACT_DIR)
+        return {
+            "action": action,
+            "system_execution_mode": SYSTEM_EXECUTION_MODE,
+            "artifact": artifact,
+            "processes": [_start(process, logs_root) for process in processes],
+        }
     if action == "stop":
         return {"action": action, "processes": [_stop(process, logs_root, wait_sec=wait_sec) for process in processes]}
     if action == "restart":
-        artifact = validate_paper_model_artifact(artifact_dir=DEFAULT_MODEL_ARTIFACT_DIR)
+        artifact = None
+        if SYSTEM_EXECUTION_MODE != EXECUTION_MODE_RESEARCH_ONLY:
+            artifact = validate_paper_model_artifact(artifact_dir=DEFAULT_MODEL_ARTIFACT_DIR)
         stopped = [_stop(process, logs_root, wait_sec=wait_sec) for process in processes]
         started = [_start(process, logs_root) for process in processes]
-        return {"action": action, "artifact": artifact, "stopped": stopped, "processes": started}
+        return {
+            "action": action,
+            "system_execution_mode": SYSTEM_EXECUTION_MODE,
+            "artifact": artifact,
+            "stopped": stopped,
+            "processes": started,
+        }
     raise ValueError(f"unknown runtime action: {action}")
 
 

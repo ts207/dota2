@@ -1,0 +1,28 @@
+[Unit]
+Description=Dota2 Bot – Polymarket Full-Depth Microstructure Recorder
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=__PROJECT_ROOT__
+EnvironmentFile=__ENV_FILE__
+ExecStart=__PYTHON__ -m dota2bot microstructure-log \
+    --discover-dota \
+    --logs-root logs \
+    --heartbeat-sec 10 \
+    --rest-reconcile-sec 60 \
+    --subscription-refresh-sec 300 \
+    --flush-interval-sec 30
+Restart=on-failure
+RestartSec=15
+MemoryMax=1500M
+OOMPolicy=stop
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dota2-microstructure
+
+[Install]
+WantedBy=default.target

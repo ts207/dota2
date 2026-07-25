@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -94,6 +95,7 @@ def test_fresh_freeze_has_valid_complete_contract(tmp_path: Path):
 def test_feature_implementation_mutation_changes_contract(tmp_path: Path):
     artifact = _artifact(tmp_path)
     fake_root = tmp_path / "repo"
+    shutil.copytree(Path("validation"), fake_root / "validation")
     feature_file = fake_root / "dota2bot" / "side_features.py"
     feature_file.parent.mkdir(parents=True)
     feature_file.write_text("FEATURE_VERSION = 1\n", encoding="utf-8")
@@ -131,9 +133,8 @@ def test_production_scoring_validates_contract_even_when_input_is_idle(tmp_path:
         )
 
 
-def test_exactly_one_confirmatory_strategy_is_favorite_hold_v2():
-    assert len(CONFIRMATORY_SPECS) == 1
-    assert CONFIRMATORY_SPECS[0].strategy_name == "paper_gettoplive_kill_mom_favorite_hold_v2"
+def test_research_only_contract_has_no_confirmatory_strategy():
+    assert len(CONFIRMATORY_SPECS) == 0
     assert set(spec.execution_role for spec in PAPER_DECISION_SPECS) <= {
         "confirmatory",
         "shadow",
@@ -155,6 +156,7 @@ def test_contract_provenance_flows_decision_position_and_exit():
     confirmatory = decisions[
         decisions["strategy_name"] == "paper_gettoplive_kill_mom_favorite_hold_v2"
     ].copy()
+    confirmatory["execution_role"] = "shadow"
     confirmatory["signal"] = True
     positions = ExposureManager().process_decisions(confirmatory)
     exits = build_exit_decisions(
@@ -171,7 +173,7 @@ def test_contract_provenance_flows_decision_position_and_exit():
     decision = confirmatory.iloc[0]
     position = positions.iloc[0]
     exit_row = exits.iloc[0]
-    assert decision["execution_role"] == "confirmatory"
+    assert decision["execution_role"] == "shadow"
     assert decision["validation_epoch_id"] == "epoch-1"
     assert decision["contract_hash"] == "a" * 64
     assert len(decision["input_snapshot_id"]) == 64

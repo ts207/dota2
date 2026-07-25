@@ -6,7 +6,12 @@ from typing import Any, Mapping
 
 import pandas as pd
 
-from .strategy_contract import PAPER_DECISION_SPECS
+from .strategy_contract import (
+    EXECUTION_MODE_FORWARD_VALIDATION,
+    EXECUTION_MODE_RESEARCH_ONLY,
+    PAPER_DECISION_SPECS,
+    SYSTEM_EXECUTION_MODE,
+)
 
 
 @dataclass(frozen=True)
@@ -63,8 +68,19 @@ DEFAULT_LIMITS = _generate_default_limits()
 
 
 class ExposureManager:
-    def __init__(self, limits: dict[str, ExposureLimit] | None = None):
+    def __init__(
+        self,
+        limits: dict[str, ExposureLimit] | None = None,
+        *,
+        execution_mode: str = SYSTEM_EXECUTION_MODE,
+    ):
+        if execution_mode not in {
+            EXECUTION_MODE_RESEARCH_ONLY,
+            EXECUTION_MODE_FORWARD_VALIDATION,
+        }:
+            raise ValueError(f"unsupported execution_mode={execution_mode!r}")
         self.limits = limits or DEFAULT_LIMITS
+        self.execution_mode = execution_mode
         self.real_positions_by_map: dict[str, list[dict[str, Any]]] = {}
         self.virtual_positions_by_strategy: dict[str, dict[str, list[dict[str, Any]]]] = {}
         # Backward-compatible alias for callers that inspect the old attribute.
@@ -181,6 +197,15 @@ class ExposureManager:
             "side_mom_300": row.get("side_mom_300"),
             "side_kill_mom": row.get("side_kill_mom"),
         }
+
+        if self.execution_mode == EXECUTION_MODE_RESEARCH_ONLY and execution_role == "confirmatory":
+            pos["risk_ledger"] = f"virtual:{strategy}"
+            pos["counts_as_real_exposure"] = False
+            pos["blocked_reason"] = "research_only_no_real_exposure"
+            pos["shares"] = 0.0
+            pos["notional"] = 0.0
+            pos["position_pnl_2c"] = 0.0
+            return pos
         
         if not limit:
             pos["blocked_reason"] = "no_limit_configured"
