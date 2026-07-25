@@ -109,24 +109,30 @@ def add_time_delta(
     missing = [col for col in key_cols + [value_col] if col not in out.columns]
     if missing:
         return out
-    snap = (
-        out.drop_duplicates(key_cols)
-        .sort_values(["match_id", "game_time_sec", "received_at_ns"])
-        [key_cols + [value_col]]
-        .copy()
-    )
+    snap = out.drop_duplicates(key_cols).sort_values(
+        ["match_id", "received_at_ns", "game_time_sec"],
+        kind="mergesort",
+    )[key_cols + [value_col]].copy()
     snap[out_col] = np.nan
     for _, idx in snap.groupby("match_id").groups.items():
-        sub = snap.loc[idx].sort_values(["game_time_sec", "received_at_ns"])
+        sub = snap.loc[idx].sort_values(["received_at_ns", "game_time_sec"], kind="mergesort")
         times = sub["game_time_sec"].to_numpy(dtype=float)
+        observed = pd.to_numeric(sub["received_at_ns"], errors="coerce").to_numpy(dtype=float)
         values = sub[value_col].to_numpy(dtype=float)
-        pos = np.searchsorted(times, times - seconds, side="right") - 1
-        valid = pos >= 0
-        actual_lookback = np.full(len(sub), np.inf)
-        actual_lookback[valid] = times[valid] - times[pos[valid]]
-        valid &= actual_lookback <= max_lookback_sec
         deltas = np.full(len(sub), np.nan)
-        deltas[valid] = values[valid] - values[pos[valid]]
+        for current in range(len(sub)):
+            causal = (
+                (observed <= observed[current])
+                & (times <= times[current] - seconds)
+            )
+            candidate_positions = np.flatnonzero(causal)
+            if not len(candidate_positions):
+                continue
+            candidate_times = times[candidate_positions]
+            reference = candidate_positions[np.nanargmax(candidate_times)]
+            actual_lookback = times[current] - times[reference]
+            if actual_lookback <= max_lookback_sec:
+                deltas[current] = values[current] - values[reference]
         snap.loc[sub.index, out_col] = deltas
     merged = out.merge(snap[key_cols + [out_col]], on=key_cols, how="left", suffixes=("", "_new"))
     out[out_col] = merged[f"{out_col}_new"].to_numpy()

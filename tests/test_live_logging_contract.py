@@ -256,6 +256,47 @@ def test_bo3_map3_series_moneyline_binds_as_decider_equivalent():
     assert markets.loc[0, "label_market_bucket"] == "MATCH_WINNER_GAME3_PROXY"
 
 
+def test_team_name_collision_is_rejected_as_ambiguous():
+    markets = pd.DataFrame(
+        [
+            {
+                "match_id": "",
+                "market_name": "Dota 2: Team Spirit vs Aurora - Game 1 Winner",
+                "market_type": "game",
+                "market_id": "market-1",
+                "side": "TEAM SPIRIT",
+                "token_id": "yes-token",
+                "yes_token_id": "yes-token",
+                "no_token_id": "no-token",
+                "yes_team": "TEAM SPIRIT",
+                "no_team": "AURORA",
+            }
+        ]
+    )
+    games = [
+        {
+            "match_id": "senior",
+            "radiant_team": "Team Spirit",
+            "dire_team": "Aurora",
+        },
+        {
+            "match_id": "academy",
+            "radiant_team": "Spirit Academy",
+            "dire_team": "Aurora Young",
+        },
+    ]
+
+    rejects = _bind_discovered_markets(
+        markets,
+        games,
+        {"senior": 1, "academy": 1},
+    )
+
+    assert markets.loc[0, "match_id"] == ""
+    assert [row["reason"] for row in rejects] == ["ambiguous_team_binding"]
+    assert rejects[0]["reject_bucket"] == "actionable_data_gap"
+
+
 def test_series_moneyline_only_binds_on_deciding_map():
     bo3_map2 = _classify_market_for_live_map(
         {

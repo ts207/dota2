@@ -9,11 +9,11 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-WorkingDirectory=/home/tstuv/dota2
-EnvironmentFile=/home/tstuv/dota2/.env
+WorkingDirectory=__PROJECT_ROOT__
+EnvironmentFile=__ENV_FILE__
 # --output-name is not optional: the default ledger is `strategy_decisions`,
 # not the pre-registered confirmatory ledger the reports read.
-ExecStart=/home/tstuv/dota2/.venv/bin/python -m dota2bot paper-log \
+ExecStart=__PYTHON__ -m dota2bot paper-log \
     --logs-root logs \
     --output-name paper_validation_decisions_winprob_evfilter_mapequiv_ask20_50_e05_gt900_mom100nonneg \
     --loop \

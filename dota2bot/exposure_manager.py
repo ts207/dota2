@@ -45,16 +45,18 @@ def _generate_default_limits() -> dict[str, ExposureLimit]:
     limits = {}
     for spec in PAPER_DECISION_SPECS:
         strat = spec.strategy_name
-        group = getattr(spec, "candidate_group", "")
-        if group == "control":
+        role = getattr(spec, "execution_role", "shadow")
+        if role in {"control", "disabled"}:
             # No execution for control group
             limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=0)
-        elif group in ("primary", "gettoplive_candidate"):
+        elif role == "confirmatory":
             limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=1, block_opposite_side_portfolio=True)
-        elif group == "benchmark":
-            limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=1, block_opposite_side_portfolio=False)
         else:
-            limits[strat] = ExposureLimit(strategy_name=strat, max_entries_per_map=1)
+            limits[strat] = ExposureLimit(
+                strategy_name=strat,
+                max_entries_per_map=1,
+                block_opposite_side_portfolio=False,
+            )
     return limits
 
 DEFAULT_LIMITS = _generate_default_limits()
@@ -63,7 +65,10 @@ DEFAULT_LIMITS = _generate_default_limits()
 class ExposureManager:
     def __init__(self, limits: dict[str, ExposureLimit] | None = None):
         self.limits = limits or DEFAULT_LIMITS
-        self.positions_by_map: dict[str, list[dict[str, Any]]] = {}
+        self.real_positions_by_map: dict[str, list[dict[str, Any]]] = {}
+        self.virtual_positions_by_strategy: dict[str, dict[str, list[dict[str, Any]]]] = {}
+        # Backward-compatible alias for callers that inspect the old attribute.
+        self.positions_by_map = self.real_positions_by_map
         
     def load_state(self, existing_positions: pd.DataFrame) -> None:
         if existing_positions.empty:
@@ -74,9 +79,10 @@ class ExposureManager:
             if not row.get("blocked_reason"):
                 map_id = row.get("map_exposure_id")
                 if map_id:
-                    if map_id not in self.positions_by_map:
-                        self.positions_by_map[map_id] = []
-                    self.positions_by_map[map_id].append(row)
+                    ledger = self._ledger_for(row)
+                    if map_id not in ledger:
+                        ledger[map_id] = []
+                    ledger[map_id].append(row)
 
     def process_decisions(self, decisions: pd.DataFrame) -> pd.DataFrame:
         if decisions.empty:
@@ -97,9 +103,10 @@ class ExposureManager:
             
             if not pos.get("blocked_reason"):
                 map_id = pos["map_exposure_id"]
-                if map_id not in self.positions_by_map:
-                    self.positions_by_map[map_id] = []
-                self.positions_by_map[map_id].append(pos)
+                ledger = self._ledger_for(pos)
+                if map_id not in ledger:
+                    ledger[map_id] = []
+                ledger[map_id].append(pos)
                 
         return pd.DataFrame(positions)
 
@@ -108,8 +115,16 @@ class ExposureManager:
         limit = self.limits.get(strategy)
         
         map_id = canonical_map_exposure_id(row)
-            
-        existing = self.positions_by_map.get(map_id, [])
+        execution_role = _execution_role(row)
+        risk_ledger = "real" if execution_role == "confirmatory" else f"virtual:{strategy}"
+        ledger = self._ledger_for(
+            {
+                **row,
+                "execution_role": execution_role,
+                "risk_ledger": risk_ledger,
+            }
+        )
+        existing = ledger.get(map_id, [])
         strat_existing = [p for p in existing if p["strategy_name"] == strategy]
         
         shares = limit.max_shares_per_entry if limit else 1.0
@@ -128,8 +143,16 @@ class ExposureManager:
         pos = {
             "position_id": pos_id,
             "decision_id": dec_id,
+            "validation_epoch_id": row.get("validation_epoch_id"),
+            "contract_hash": row.get("contract_hash"),
+            "execution_role": execution_role,
+            "risk_ledger": risk_ledger,
+            "counts_as_real_exposure": execution_role == "confirmatory",
+            "input_snapshot_id": row.get("input_snapshot_id"),
+            "input_feature_hash": row.get("input_feature_hash"),
             "strategy_name": strategy,
             "model_name": row.get("model_name"),
+            "model_version": row.get("model_version"),
             "candidate_group": row.get("candidate_group"),
             "match_id": row.get("match_id"),
             "current_game_number": row.get("current_game_number"),
@@ -182,11 +205,8 @@ class ExposureManager:
                     pos["position_pnl_2c"] = 0.0
                     return pos
 
-        ACTIVE_PORTFOLIO_GROUPS = {"primary", "gettoplive_candidate"}
         if limit.block_opposite_side_portfolio:
             for p in existing:
-                if p.get("candidate_group") not in ACTIVE_PORTFOLIO_GROUPS:
-                    continue
                 if not p.get("blocked_reason") and p["side"] != pos["side"]:
                     pos["blocked_reason"] = "opposite_side_already_held_portfolio"
                     pos["shares"] = 0.0
@@ -230,3 +250,29 @@ class ExposureManager:
                 return pos
 
         return pos
+
+    def _ledger_for(
+        self,
+        row: Mapping[str, Any],
+    ) -> dict[str, list[dict[str, Any]]]:
+        role = _execution_role(row)
+        if role == "confirmatory":
+            return self.real_positions_by_map
+        strategy = str(row.get("strategy_name", "unknown"))
+        return self.virtual_positions_by_strategy.setdefault(strategy, {})
+
+
+def _execution_role(row: Mapping[str, Any]) -> str:
+    value = row.get("execution_role")
+    if value is not None and not pd.isna(value):
+        role = str(value).strip().lower()
+        if role:
+            return role
+    # Legacy ledgers predate role stamping. Preserve their historical real-risk
+    # behavior during migration instead of silently reclassifying exposure.
+    group = str(row.get("candidate_group", "")).strip().lower()
+    if group == "control":
+        return "control"
+    if group in {"benchmark", "full_state_benchmark"}:
+        return "shadow"
+    return "confirmatory"

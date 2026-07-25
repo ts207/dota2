@@ -160,5 +160,7 @@
     }
   ],
   "tower_state_schema": "decoded_top_live_lane_towers_v1",
-  "training_cutoff": "2026-06-05T13:23:44.613+00:00"
+  "training_cutoff": "2026-06-05T13:23:44.613+00:00",
+  "validation_epoch_id": "paper-validation-20260721-8aee3d3",
+  "validation_status": "VOID_TECHNICAL"
 }

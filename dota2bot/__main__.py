@@ -242,6 +242,7 @@ def main() -> None:
                     min_received_at_ns=args.min_received_at_ns,
                     force_full_rescore=args.force_full_rescore,
                     research_rescore=args.research_rescore,
+                    enforce_contract=not args.research_rescore,
                 ),
                 indent=2,
                 sort_keys=True,
@@ -315,6 +316,8 @@ def main() -> None:
                 decisions_name=args.decisions_name,
                 output_format=args.format,
                 detail_limit=args.detail_limit,
+                artifact_dir=Path(args.artifact_dir),
+                enforce_contract=True,
             )
         )
     elif args.command == "paper-exit-log":
@@ -326,6 +329,7 @@ def main() -> None:
                 output_name=args.output_name,
                 interval_sec=args.interval_sec,
                 source=args.source,
+                artifact_dir=Path(args.artifact_dir),
             )
             return
         print(
@@ -337,6 +341,8 @@ def main() -> None:
                     output_name=args.output_name,
                     batch_rows=args.batch_rows,
                     source=args.source,
+                    artifact_dir=Path(args.artifact_dir),
+                    enforce_contract=True,
                 ),
                 indent=2,
                 sort_keys=True,

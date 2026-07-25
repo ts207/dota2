@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from dota2bot.runtime_supervisor import (
     RuntimeProcess,
+    data_health,
     _identity_token,
     _is_running,
     _pid_matches,
@@ -99,13 +101,20 @@ def test_pid_matches_accepts_a_script_invoked_by_absolute_path(monkeypatch):
     assert _pid_matches(1234, spec) is True
 
 
-def test_is_running_rejects_a_recycled_pid_belonging_to_another_program():
+def test_is_running_rejects_a_recycled_pid_belonging_to_another_program(
+    monkeypatch,
+):
     """`os.kill(pid, 0)` only proves *some* process holds the pid. After a
     reboot a stale pid file can point at an unrelated program."""
     spec = RuntimeProcess("live-log", "x.pid", "x.out", ("python", "-m", "dota2bot", "live-log"))
     import os
 
-    # This very pytest process is alive, but it is not `live-log`.
+    # Make identity independent of the outer test launcher. Some agent and CI
+    # harnesses include the whole test source or command in pytest's argv.
+    monkeypatch.setattr(
+        "dota2bot.runtime_supervisor._proc_cmdline",
+        lambda pid: ["/usr/bin/python", "-m", "pytest", "-q"],
+    )
     assert _is_running(os.getpid()) is True
     assert _is_running(os.getpid(), spec) is False
 
@@ -130,3 +139,54 @@ def test_runtime_start_fails_before_launch_when_artifact_is_invalid(tmp_path: Pa
         run_runtime_command(action="start", logs_root=tmp_path)
 
     assert not (tmp_path / "demo.pid").exists()
+
+
+def test_zero_live_games_is_a_healthy_idle_cycle(tmp_path: Path):
+    health_dir = tmp_path / "live_health"
+    health_dir.mkdir()
+    pd.DataFrame(
+        [
+            {
+                "received_at_ns": 1,
+                "fetched_games": 0,
+                "market_side_rows": 20,
+                "game_source_ok": True,
+                "source_error": None,
+            }
+        ]
+    ).to_parquet(health_dir / "part-idle.parquet", index=False)
+
+    result = data_health(tmp_path)
+
+    assert result["healthy"] is True
+    assert result["fetched_games"] == 0
+    assert result["blind_to_game_state"] is False
+    assert result["reasons"] == []
+
+
+def test_explicit_game_source_failure_is_unhealthy(tmp_path: Path):
+    health_dir = tmp_path / "live_health"
+    health_dir.mkdir()
+    pd.DataFrame(
+        [
+            {
+                "received_at_ns": 1,
+                "fetched_games": 0,
+                "market_side_rows": 20,
+                "game_source_ok": False,
+                "source_error": "timeout",
+            }
+        ]
+    ).to_parquet(health_dir / "part-error.parquet", index=False)
+
+    result = data_health(tmp_path)
+
+    assert result["healthy"] is False
+    assert result["reasons"] == ["game source reported an error: timeout"]
+
+
+def test_gc_runtime_path_is_repository_relative(tmp_path: Path):
+    process = next(row for row in runtime_processes(tmp_path) if row.name == "gc-daemon")
+
+    assert process.args[1].endswith("/dota2bot/gc_daemon.py")
+    assert "/home/tstuv/" not in process.args[1]

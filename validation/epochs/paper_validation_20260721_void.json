@@ -1,0 +1,16 @@
+{
+  "baseline_commit": "8aee3d352c876997e5040514c3887212d085e7d4",
+  "epoch_id": "paper-validation-20260721-8aee3d3",
+  "invalidated_on": "2026-07-25",
+  "promotion_eligible": false,
+  "reasons": [
+    "incremental scoring discarded causal feature history before the watermark",
+    "non-terminal exit decisions could prevent later exit evaluation"
+  ],
+  "required_before_restart": [
+    "batch-invariant causal feature computation",
+    "restart-safe evolving exit state machine",
+    "fresh post-deployment artifact freeze and epoch identifier"
+  ],
+  "status": "VOID_TECHNICAL"
+}

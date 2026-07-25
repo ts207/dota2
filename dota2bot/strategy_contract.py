@@ -28,6 +28,7 @@ class StrategySpec:
     max_source_update_age_sec: float | None = None
     deterministic_rule: bool = False
     tiered_kill_mom: bool = False
+    execution_role: str = "shadow"
 
 
 ACTIVE_MARKET_ANCHOR_SPECS = (
@@ -51,6 +52,7 @@ ACTIVE_MARKET_ANCHOR_SPECS = (
         max_ask=0.50,
         min_game_time_sec=900,
         min_side_mom_100=0.0,
+        execution_role="shadow",
     ),
     StrategySpec(
         model_name="winprob_logistic_evfilter",
@@ -63,6 +65,7 @@ ACTIVE_MARKET_ANCHOR_SPECS = (
         max_ask=0.50,
         min_game_time_sec=600,
         min_side_mom_100=0.0,
+        execution_role="shadow",
     ),
 )
 
@@ -85,6 +88,7 @@ MOMENTUM_SHADOW_MARKET_ANCHOR_SPECS = (
         min_ask=0.20,
         max_ask=0.50,
         min_game_time_sec=600,
+        execution_role="shadow",
     ),
 )
 
@@ -99,6 +103,7 @@ BENCHMARK_MARKET_ANCHOR_SPECS = (
         market_scopes=ACTIVE_MARKET_EQUIVALENT_SCOPES,
         min_ask=0.20,
         max_ask=0.50,
+        execution_role="control",
     ),
 )
 
@@ -113,6 +118,7 @@ CONTROL_MARKET_ANCHOR_SPECS = (
         market_scopes=ACTIVE_MARKET_EQUIVALENT_SCOPES,
         min_ask=0.20,
         max_ask=0.50,
+        execution_role="control",
     ),
 )
 
@@ -130,6 +136,7 @@ PAPER_RULE_SPECS = (
         min_side_kill_mom=1.0,
         max_source_update_age_sec=5.0,
         deterministic_rule=True,
+        execution_role="shadow",
     ),
     StrategySpec(
         model_name="gettoplive_kill_mom_favorite_hold_rule",
@@ -144,6 +151,7 @@ PAPER_RULE_SPECS = (
         min_side_mom_100=0.0,
         max_source_update_age_sec=5.0,
         deterministic_rule=True,
+        execution_role="confirmatory",
     ),
     StrategySpec(
         model_name="gettoplive_kill_mom_favorite_hold_rule",
@@ -158,6 +166,7 @@ PAPER_RULE_SPECS = (
         min_game_time_sec=600,
         max_source_update_age_sec=10.0,
         deterministic_rule=True,
+        execution_role="shadow",
     ),
     StrategySpec(
         model_name="gettoplive_kill_mom_benchmark_confirm_rule",
@@ -171,6 +180,7 @@ PAPER_RULE_SPECS = (
         min_side_kill_mom=1.0,
         max_source_update_age_sec=5.0,
         deterministic_rule=True,
+        execution_role="shadow",
     ),
     StrategySpec(
         model_name="gettoplive_kill_mom_favorite_hold_rule",
@@ -185,6 +195,7 @@ PAPER_RULE_SPECS = (
         min_game_time_sec=600,
         max_source_update_age_sec=10.0,
         deterministic_rule=True,
+        execution_role="shadow",
     ),
     StrategySpec(
         model_name="gettoplive_kill_mom_favorite_hold_rule",
@@ -198,6 +209,7 @@ PAPER_RULE_SPECS = (
         max_source_update_age_sec=5.0,
         deterministic_rule=True,
         tiered_kill_mom=True,
+        execution_role="shadow",
     ),
 )
 
@@ -215,5 +227,13 @@ PAPER_DECISION_SPECS = (
     *PAPER_RULE_SPECS,
 )
 
+EXECUTION_ROLES = ("confirmatory", "shadow", "control", "disabled")
+CONFIRMATORY_SPECS = tuple(
+    spec for spec in PAPER_DECISION_SPECS if spec.execution_role == "confirmatory"
+)
+if len(CONFIRMATORY_SPECS) != 1:
+    raise RuntimeError(
+        f"exactly one confirmatory strategy is required, got {len(CONFIRMATORY_SPECS)}"
+    )
 
 ACTIVE_MARKET_ANCHOR_MODEL_NAMES = tuple(spec.model_name for spec in ACTIVE_MARKET_ANCHOR_SPECS)

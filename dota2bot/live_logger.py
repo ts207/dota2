@@ -14,6 +14,7 @@ import aiohttp
 import pandas as pd
 
 from .live_sources import (
+    ExternalFetchResult,
     GameSourceResult,
     fetch_active_gamma_markets,
     fetch_clob_book,
@@ -60,7 +61,11 @@ def _decider_label_market_bucket(series_length: int | None) -> str | None:
         return None
     return f"MATCH_WINNER_GAME{series_length}_PROXY"
 
-ACTIONABLE_REJECT_REASONS = {"missing_team_names", "no_map_number"}
+ACTIONABLE_REJECT_REASONS = {
+    "missing_team_names",
+    "no_map_number",
+    "ambiguous_team_binding",
+}
 EXPECTED_SKIP_REASONS = {
     "wrong_game_number",
     "series_market_not_decider",
@@ -144,9 +149,11 @@ async def run_live_logger(
                 if not map_nums and source.source == "steam_web_api":
                     map_nums = await fetch_live_league_map_numbers(session)
             fetched_games = list(games)
+            gamma_result: ExternalFetchResult[list[dict[str, Any]]] | None = None
 
             if discover_dota or discover_active:
-                gamma_markets = await fetch_active_gamma_markets(session)
+                gamma_result = await fetch_active_gamma_markets(session)
+                gamma_markets = gamma_result.payload
                 if discover_dota:
                     gamma_markets = filter_dota_gamma_markets(gamma_markets)
                 discovered_rows = gamma_market_token_rows(gamma_markets)
@@ -205,6 +212,7 @@ async def run_live_logger(
             health = _cycle_health_base(
                 cycle_id=cycle_id,
                 source=source,
+                gamma_result=gamma_result,
                 fetched_games=fetched_game_count,
                 fetched_game_rows=fetched_games,
                 games=games_to_process,
@@ -247,7 +255,16 @@ async def run_live_logger(
 
             book_results = await asyncio.gather(*(fetch_clob_book(session, token) for token in token_ids))
             cycle_book_rows = 0
-            for book in book_results:
+            book_statuses: list[str] = []
+            for result in book_results:
+                if isinstance(result, ExternalFetchResult):
+                    book = result.payload
+                    book_statuses.append(result.status)
+                else:
+                    # Backward compatibility for injected sources and old
+                    # research fixtures while production uses typed outcomes.
+                    book = result
+                    book_statuses.append("ok" if book else "unknown_error")
                 if not book:
                     continue
                 logs.live_book_ticks.append(book)
@@ -265,6 +282,13 @@ async def run_live_logger(
                     cycle_live_side_rows += 1
 
             health["book_rows"] = cycle_book_rows
+            health["book_fetches"] = len(book_results)
+            health["book_fetch_ok"] = book_statuses.count("ok")
+            health["book_http_errors"] = book_statuses.count("http_error")
+            health["book_timeouts"] = book_statuses.count("timeout")
+            health["book_transport_errors"] = book_statuses.count("transport_error")
+            health["book_malformed_responses"] = book_statuses.count("malformed_response")
+            health["book_empty_responses"] = book_statuses.count("empty_book")
             health["live_side_rows"] = cycle_live_side_rows
             health["stale_bound_games"] = health["stale_games"]
             health["clock_skewed_bound_games"] = health["clock_skew_games"]
@@ -467,6 +491,7 @@ def _cycle_health_base(
     discover_dota: bool,
     discover_active: bool,
     source: "GameSourceResult | None" = None,
+    gamma_result: "ExternalFetchResult[list[dict[str, Any]]] | None" = None,
 ) -> dict[str, Any]:
     now_ns = time.time_ns()
     source_ages = [
@@ -502,6 +527,11 @@ def _cycle_health_base(
         "source_error": source.error if source else None,
         "gc_connected": bool(source.gc_connected) if source else None,
         "gc_last_response_age_sec": source.gc_last_response_age_sec if source else None,
+        "gamma_source_ok": bool(gamma_result.ok) if gamma_result else None,
+        "gamma_http_status": gamma_result.http_status if gamma_result else None,
+        "gamma_status": gamma_result.status if gamma_result else None,
+        "gamma_error": gamma_result.error if gamma_result else None,
+        "gamma_latency_ms": gamma_result.latency_ms if gamma_result else None,
         "fetched_games": fetched_games,
         "irrelevant_games": max(fetched_games - len(games), 0),
         "fetched_stale_games": sum(1 for age in fetched_source_ages if age > 30),
@@ -521,6 +551,13 @@ def _cycle_health_base(
         "actionable_reject_rows": 0,
         "tokens": 0,
         "book_rows": 0,
+        "book_fetches": 0,
+        "book_fetch_ok": 0,
+        "book_http_errors": 0,
+        "book_timeouts": 0,
+        "book_transport_errors": 0,
+        "book_malformed_responses": 0,
+        "book_empty_responses": 0,
         "live_side_rows": 0,
         "stale_bound_games": 0,
         "clock_skewed_bound_games": 0,
@@ -575,55 +612,74 @@ def _bind_discovered_markets(
     cycle_id: str | None = None,
 ) -> list[dict[str, Any]]:
     rejects: list[dict[str, Any]] = []
+    candidate_game_ids: set[str] = set()
+    for idx, row in markets.iterrows():
+        name = str(row.get("market_name", ""))
+        candidates = [
+            game
+            for game in games
+            if str(game.get("match_id") or "")
+            and str(game.get("radiant_team") or "").strip()
+            and str(game.get("dire_team") or "").strip()
+            and _team_match(game.get("radiant_team", ""), name)
+            and _team_match(game.get("dire_team", ""), name)
+        ]
+        candidate_game_ids.update(str(game["match_id"]) for game in candidates)
+        if len(candidates) > 1:
+            rejects.append(
+                _binding_reject_row(
+                    row,
+                    candidates[0],
+                    "ambiguous_team_binding",
+                    None,
+                    cycle_id,
+                )
+            )
+            continue
+        if not candidates:
+            continue
+
+        game = candidates[0]
+        match_id = str(game["match_id"])
+        map_num = map_nums.get(match_id)
+        if not map_num:
+            rejects.append(_binding_reject_row(row, game, "no_map_number", None, cycle_id))
+            continue
+        classification = _classify_market_for_live_map(
+            row,
+            map_num,
+            series_length_hint=_series_length_hint_for_game(markets, game),
+        )
+        markets.at[idx, "detected_market_game_number"] = classification["detected_market_game_number"]
+        markets.at[idx, "parsed_series_length"] = classification["parsed_series_length"]
+        markets.at[idx, "market_scope"] = classification["market_scope"]
+        markets.at[idx, "label_market_bucket"] = classification["label_market_bucket"]
+        if not classification["bind"]:
+            rejects.append(
+                _binding_reject_row(
+                    row,
+                    game,
+                    classification["reason"],
+                    map_num,
+                    cycle_id,
+                    classification=classification,
+                )
+            )
+            continue
+
+        markets.at[idx, "match_id"] = match_id
+        markets.at[idx, "steam_radiant_team"] = game.get("radiant_team")
+        markets.at[idx, "steam_dire_team"] = game.get("dire_team")
+        markets.at[idx, "current_game_number"] = str(map_num)
+        mapping = _infer_market_side_mapping(row, game)
+        markets.at[idx, "side_is_radiant"] = mapping["side_is_radiant"]
+        markets.at[idx, "yes_is_radiant"] = mapping["yes_is_radiant"]
+        markets.at[idx, "steam_side_mapping"] = mapping["steam_side_mapping"]
+        markets.at[idx, "confidence"] = mapping["confidence"]
+
     for game in games:
         match_id = str(game.get("match_id") or "")
-        rad = str(game.get("radiant_team") or "").strip().lower()
-        dire = str(game.get("dire_team") or "").strip().lower()
-        if not match_id or not rad or not dire:
-            continue
-        matched_any_market = False
-        for idx, row in markets.iterrows():
-            name = str(row.get("market_name", ""))
-            if not (_team_match(game.get("radiant_team", ""), name) and _team_match(game.get("dire_team", ""), name)):
-                continue
-            matched_any_market = True
-
-            map_num = map_nums.get(match_id)
-            if not map_num:
-                rejects.append(_binding_reject_row(row, game, "no_map_number", None, cycle_id))
-                continue
-            classification = _classify_market_for_live_map(
-                row,
-                map_num,
-                series_length_hint=_series_length_hint_for_game(markets, game),
-            )
-            markets.at[idx, "detected_market_game_number"] = classification["detected_market_game_number"]
-            markets.at[idx, "parsed_series_length"] = classification["parsed_series_length"]
-            markets.at[idx, "market_scope"] = classification["market_scope"]
-            markets.at[idx, "label_market_bucket"] = classification["label_market_bucket"]
-            if not classification["bind"]:
-                rejects.append(
-                    _binding_reject_row(
-                        row,
-                        game,
-                        classification["reason"],
-                        map_num,
-                        cycle_id,
-                        classification=classification,
-                    )
-                )
-                continue
-
-            markets.at[idx, "match_id"] = match_id
-            markets.at[idx, "steam_radiant_team"] = game.get("radiant_team")
-            markets.at[idx, "steam_dire_team"] = game.get("dire_team")
-            markets.at[idx, "current_game_number"] = str(map_num)
-            mapping = _infer_market_side_mapping(row, game)
-            markets.at[idx, "side_is_radiant"] = mapping["side_is_radiant"]
-            markets.at[idx, "yes_is_radiant"] = mapping["yes_is_radiant"]
-            markets.at[idx, "steam_side_mapping"] = mapping["steam_side_mapping"]
-            markets.at[idx, "confidence"] = mapping["confidence"]
-        if not matched_any_market:
+        if match_id and match_id not in candidate_game_ids:
             rejects.append(_game_reject_row(game, "no_matching_market", cycle_id))
     return rejects
 

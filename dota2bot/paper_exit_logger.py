@@ -14,7 +14,9 @@ import pandas as pd
 from .active_strategy_backtest import _add_map_exposure_id
 from .logging_store import ParquetAppendLog
 from .paper_strategy_logger import prepare_paper_feature_frame
+from .paper_strategy_logger import DEFAULT_MODEL_ARTIFACT_DIR
 from .schemas import EXIT_DECISION_COLUMNS
+from .table_lock import table_lock
 from .strategy_contract import (
     ACTIVE_MARKET_ANCHOR_MODEL_NAMES,
     ACTIVE_PAPER_DECISIONS_NAME,
@@ -44,8 +46,25 @@ def run_paper_exit_log(
     require_mom300_negative: bool = False,
     batch_rows: int = 5000,
     source: str = "primary",
+    artifact_dir: Path = DEFAULT_MODEL_ARTIFACT_DIR,
+    enforce_contract: bool = False,
 ) -> dict[str, Any]:
+    contract_identity: dict[str, Any] | None = None
+    if enforce_contract:
+        from .execution_contract import validate_execution_contract
+
+        contract_identity = validate_execution_contract(
+            artifact_dir=artifact_dir,
+            exit_config={
+                "strategy_name": exit_strategy_name,
+                "min_game_time_sec": min_game_time_sec,
+                "min_exit_bid": min_exit_bid,
+                "require_mom300_negative": require_mom300_negative,
+            },
+        )
     entries = _filter_entries(_read_latest_or_dir(logs_root / input_name), source)
+    if contract_identity is not None:
+        _validate_entry_contract(entries, contract_identity)
     sides = _read_latest_or_dir(logs_root / side_name)
     exits = build_exit_decisions(
         entries=entries,
@@ -55,10 +74,17 @@ def run_paper_exit_log(
         min_exit_bid=min_exit_bid,
         require_mom300_negative=require_mom300_negative,
     )
-    existing_ids = _read_existing_exit_ids(logs_root / output_name)
+    existing = _read_existing_exit_state(logs_root / output_name)
     before = len(exits)
-    if existing_ids and not exits.empty:
-        exits = exits[~exits["exit_decision_id"].astype(str).isin(existing_ids)].copy()
+    if not exits.empty:
+        signal = exits["exit_signal"].fillna(False).astype(bool)
+        duplicate_terminal = signal & exits["exit_decision_id"].astype(str).isin(
+            existing["terminal_ids"]
+        )
+        duplicate_evaluation = ~signal & exits["exit_evaluation_id"].astype(str).isin(
+            existing["evaluation_ids"]
+        )
+        exits = exits[~(duplicate_terminal | duplicate_evaluation)].copy()
     log = ParquetAppendLog(logs_root, output_name, EXIT_DECISION_COLUMNS, batch_rows=batch_rows)
     log.extend(exits.to_dict(orient="records"))
     output_path = log.flush()
@@ -71,6 +97,8 @@ def run_paper_exit_log(
         "output_name": output_name,
         "output_path": str(output_path) if output_path else None,
         "exit_strategy_name": exit_strategy_name,
+        "contract_hash": (contract_identity or {}).get("contract_hash"),
+        "validation_epoch_id": (contract_identity or {}).get("validation_epoch_id"),
     }
 
 
@@ -82,6 +110,7 @@ def run_paper_exit_log_loop(
     output_name: str = DEFAULT_OUTPUT_NAME,
     interval_sec: float = 300.0,
     source: str = "primary",
+    artifact_dir: Path = DEFAULT_MODEL_ARTIFACT_DIR,
 ) -> None:
     def _get_mtime(p: Path) -> float:
         if not p.exists(): return 0.0
@@ -105,6 +134,8 @@ def run_paper_exit_log_loop(
                 side_name=side_name,
                 output_name=output_name,
                 source=source,
+                artifact_dir=artifact_dir,
+                enforce_contract=True,
             )
             print(result, flush=True)
             last_input_mtime = current_input_mtime
@@ -171,8 +202,7 @@ def summarize_exit_decisions(exits: pd.DataFrame, source: str = "primary") -> di
             "match_concentration": [],
             "exits": [],
         }
-    if "exit_decision_id" in exits.columns:
-        exits = exits.drop_duplicates(["exit_decision_id"], keep="last").reset_index(drop=True)
+    exits = _latest_position_states(exits)
     exits = _annotate_report_frame(exits)
     signal = exits["exit_signal"].fillna(False).astype(bool)
     hold = pd.to_numeric(exits["hold_pnl_2c"], errors="coerce")
@@ -320,8 +350,12 @@ def _filter_entries(positions: pd.DataFrame, source: str) -> pd.DataFrame:
     model = positions["model_name"].astype("string").isin(ACTIVE_MARKET_ANCHOR_MODEL_NAMES)
     
     if source == "primary":
-        group = positions["candidate_group"].astype("string").str.lower().eq("primary")
-        work = positions[allowed & model & group].copy()
+        if "execution_role" in positions.columns and positions["execution_role"].notna().any():
+            role = positions["execution_role"].astype("string").str.lower().eq("confirmatory")
+            work = positions[allowed & role].copy()
+        else:
+            group = positions["candidate_group"].astype("string").str.lower().eq("primary")
+            work = positions[allowed & model & group].copy()
     elif source == "gettoplive":
         group = positions["candidate_group"].astype("string").str.lower().eq("gettoplive_candidate")
         work = positions[allowed & group].copy()
@@ -344,7 +378,35 @@ def _filter_entries(positions: pd.DataFrame, source: str) -> pd.DataFrame:
     if "map_exposure_id" not in work.columns:
         work = _add_map_exposure_id(work)
     
-    return work.sort_values(["map_exposure_id", "received_at_ns"]).drop_duplicates(["map_exposure_id"], keep="first").reset_index(drop=True)
+    dedupe_keys = ["map_exposure_id"]
+    if "risk_ledger" in work.columns and work["risk_ledger"].notna().any():
+        dedupe_keys.insert(0, "risk_ledger")
+    return (
+        work.sort_values(dedupe_keys + ["received_at_ns"])
+        .drop_duplicates(dedupe_keys, keep="first")
+        .reset_index(drop=True)
+    )
+
+
+def _validate_entry_contract(
+    entries: pd.DataFrame,
+    contract_identity: dict[str, Any],
+) -> None:
+    if entries.empty:
+        return
+    expected_hash = contract_identity["contract_hash"]
+    expected_epoch = contract_identity["validation_epoch_id"]
+    for column, expected in [
+        ("contract_hash", expected_hash),
+        ("validation_epoch_id", expected_epoch),
+    ]:
+        if column not in entries.columns or entries[column].isna().any():
+            raise ValueError(f"paper positions are missing required {column} provenance")
+        observed = set(entries[column].astype(str))
+        if observed != {str(expected)}:
+            raise ValueError(
+                f"paper positions mix or mismatch {column}: expected {expected!r}, got {sorted(observed)!r}"
+            )
 
 
 def _prepare_side_frame(sides: pd.DataFrame) -> pd.DataFrame:
@@ -383,8 +445,13 @@ def _exit_row(
     ) if not future.empty else pd.Series(False, index=future.index)
     if require_mom300_negative and not future.empty:
         condition &= future["side_mom_300_num"] < 0
+    if not future.empty and "tradable_paper" in future.columns:
+        condition &= future["tradable_paper"].fillna(False).astype(bool)
     hit = future[condition].head(1) if not future.empty else future
     exit_snapshot = None if hit.empty else hit.iloc[0]
+    evaluation_snapshot = exit_snapshot
+    if evaluation_snapshot is None and not future.empty:
+        evaluation_snapshot = future.iloc[-1]
 
     entry_ask = _float(entry.get("ask"))
     settled_win = _bool_or_none(entry.get("settled_win"))
@@ -396,8 +463,17 @@ def _exit_row(
 
     row = {
         "exit_decision_id": _exit_decision_id(entry, exit_strategy_name),
+        "exit_evaluation_id": _exit_evaluation_id(
+            entry,
+            evaluation_snapshot,
+            exit_strategy_name,
+        ),
+        "validation_epoch_id": entry.get("validation_epoch_id"),
+        "contract_hash": entry.get("contract_hash"),
+        "execution_role": entry.get("execution_role"),
         "entry_decision_id": entry.get("decision_id"),
         "exit_strategy_name": exit_strategy_name,
+        "position_state": "CLOSED" if exit_signal else "OPEN",
         "model_name": entry.get("model_name"),
         "model_version": entry.get("model_version"),
         "match_id": entry.get("match_id"),
@@ -417,6 +493,16 @@ def _exit_row(
         "entry_bid": _float(entry.get("bid")),
         "entry_edge": _float(entry.get("edge")),
         "entry_side_mom_100": _float(entry.get("side_mom_100")),
+        "evaluation_received_at_utc": (
+            evaluation_snapshot.get("received_at_utc")
+            if evaluation_snapshot is not None
+            else entry.get("received_at_utc")
+        ),
+        "evaluation_received_at_ns": (
+            evaluation_snapshot.get("received_at_ns")
+            if evaluation_snapshot is not None
+            else entry.get("received_at_ns")
+        ),
         "exit_signal": exit_signal,
         "exit_reason": _exit_reason(exit_signal, min_game_time_sec, min_exit_bid, require_mom300_negative),
         "exit_received_at_utc": exit_snapshot.get("received_at_utc") if exit_signal else None,
@@ -459,13 +545,35 @@ def _future_rows(sides: pd.DataFrame, entry: pd.Series) -> pd.DataFrame:
 def _exit_decision_id(entry: pd.Series, exit_strategy_name: str) -> str:
     return "::".join(
         [
-            str(exit_strategy_name),
-            str(entry.get("decision_id")),
-            str(entry.get("match_id")),
-            str(entry.get("current_game_number")),
-            str(entry.get("token_id")),
+            _id_part(exit_strategy_name),
+            _id_part(entry.get("decision_id")),
+            _id_part(entry.get("match_id")),
+            _id_part(entry.get("current_game_number")),
+            _id_part(entry.get("token_id")),
         ]
     )
+
+
+def _exit_evaluation_id(
+    entry: pd.Series,
+    snapshot: pd.Series | None,
+    exit_strategy_name: str,
+) -> str:
+    terminal_id = _exit_decision_id(entry, exit_strategy_name)
+    observed = entry.get("received_at_ns") if snapshot is None else snapshot.get("received_at_ns")
+    token = entry.get("token_id") if snapshot is None else snapshot.get("token_id")
+    return "::".join([terminal_id, "evaluation", _id_part(observed), _id_part(token)])
+
+
+def _id_part(value: Any) -> str:
+    if value is None:
+        return "<NA>"
+    try:
+        if pd.isna(value):
+            return "<NA>"
+    except (TypeError, ValueError):
+        pass
+    return str(value)
 
 
 def _exit_reason(exit_signal: bool, min_game_time_sec: float, min_exit_bid: float, require_mom300_negative: bool) -> str:
@@ -490,36 +598,107 @@ def _exit_pnl(entry_ask: float | None, exit_bid: float | None) -> float | None:
 
 
 def _read_latest_or_dir(path: Path) -> pd.DataFrame:
-    latest = path / "latest.parquet"
-    if latest.exists():
-        return pd.read_parquet(latest)
+    with table_lock(path, exclusive=False):
+        latest = path / "latest.parquet"
+        if latest.exists():
+            return pd.read_parquet(latest)
     return _read_parquet_dir(path)
 
 
 def _read_parquet_dir(path: Path) -> pd.DataFrame:
-    files = sorted(path.glob("*.parquet"))
-    if not files:
-        return pd.DataFrame()
-    return duckdb.execute(
-        "select * from read_parquet(?, union_by_name=true)",
-        [str(path / "*.parquet")],
-    ).df()
-
-
-def _read_existing_exit_ids(path: Path) -> set[str]:
-    files = sorted(path.glob("*.parquet"))
-    if not files:
-        return set()
-    try:
-        frame = duckdb.execute(
-            "select exit_decision_id from read_parquet(?, union_by_name=true)",
+    with table_lock(path, exclusive=False):
+        files = sorted(path.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame()
+        return duckdb.execute(
+            "select * from read_parquet(?, union_by_name=true)",
             [str(path / "*.parquet")],
         ).df()
-    except Exception:
-        return set()
+
+
+def _read_existing_exit_state(path: Path) -> dict[str, set[str]]:
+    with table_lock(path, exclusive=False):
+        files = sorted(path.glob("*.parquet"))
+        if not files:
+            return {"terminal_ids": set(), "evaluation_ids": set()}
+        try:
+            frame = duckdb.execute(
+                "select * from read_parquet(?, union_by_name=true)",
+                [str(path / "*.parquet")],
+            ).df()
+        except Exception as exc:
+            raise RuntimeError(f"cannot read existing exit ledger at {path}; refusing to append") from exc
     if "exit_decision_id" not in frame.columns:
-        return set()
-    return set(frame["exit_decision_id"].dropna().astype(str))
+        raise RuntimeError(
+            f"existing exit ledger at {path} has no exit_decision_id; refusing to append"
+        )
+    signal = (
+        frame["exit_signal"].map(_bool_or_none).fillna(False).astype(bool)
+        if "exit_signal" in frame.columns
+        else pd.Series(False, index=frame.index)
+    )
+    terminal_ids = set(
+        frame.loc[signal, "exit_decision_id"].dropna().astype(str)
+    )
+    evaluation_ids: set[str] = set()
+    if "exit_evaluation_id" in frame.columns:
+        evaluation_ids.update(frame["exit_evaluation_id"].dropna().astype(str))
+    legacy_holds = frame[~signal]
+    for _, row in legacy_holds.iterrows():
+        evaluation_ids.add(_legacy_evaluation_id(row))
+    return {
+        "terminal_ids": terminal_ids,
+        "evaluation_ids": evaluation_ids,
+    }
+
+
+def _legacy_evaluation_id(row: pd.Series) -> str:
+    terminal_id = _id_part(row.get("exit_decision_id"))
+    observed = row.get("evaluation_received_at_ns")
+    if observed is None or pd.isna(observed):
+        observed = row.get("exit_received_at_ns")
+    if observed is None or pd.isna(observed):
+        observed = row.get("entry_received_at_ns")
+    return "::".join(
+        [
+            terminal_id,
+            "evaluation",
+            _id_part(observed),
+            _id_part(row.get("token_id")),
+        ]
+    )
+
+
+def _latest_position_states(exits: pd.DataFrame) -> pd.DataFrame:
+    """Collapse an evolving ledger to one terminal-preferred row per position."""
+    if exits.empty or "exit_decision_id" not in exits.columns:
+        return exits.copy()
+    out = exits.copy()
+    signal = (
+        out["exit_signal"].map(_bool_or_none).fillna(False).astype(bool)
+        if "exit_signal" in out.columns
+        else pd.Series(False, index=out.index)
+    )
+    out["_terminal_rank"] = signal.astype(int)
+    observed_col = (
+        "evaluation_received_at_ns"
+        if "evaluation_received_at_ns" in out.columns
+        else "exit_received_at_ns"
+    )
+    out["_evaluation_order"] = pd.to_numeric(
+        out.get(observed_col, pd.Series(index=out.index, dtype=float)),
+        errors="coerce",
+    ).fillna(-1)
+    out["_ledger_order"] = range(len(out))
+    out = out.sort_values(
+        ["exit_decision_id", "_terminal_rank", "_evaluation_order", "_ledger_order"],
+        kind="mergesort",
+    )
+    out = out.drop_duplicates(["exit_decision_id"], keep="last")
+    return out.drop(
+        columns=["_terminal_rank", "_evaluation_order", "_ledger_order"],
+        errors="ignore",
+    ).reset_index(drop=True)
 
 
 def _limited_records(frame: pd.DataFrame, columns: list[str], limit: int) -> list[dict[str, Any]]:
@@ -684,6 +863,7 @@ def add_paper_exit_log_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--side-name", default=DEFAULT_SIDE_NAME)
     parser.add_argument("--output-name", default=DEFAULT_OUTPUT_NAME)
     parser.add_argument("--source", choices=["primary", "gettoplive", "active"], default="primary")
+    parser.add_argument("--artifact-dir", default=str(DEFAULT_MODEL_ARTIFACT_DIR))
     parser.add_argument("--batch-rows", type=int, default=5000)
     parser.add_argument("--loop", action="store_true")
     parser.add_argument("--interval-sec", type=float, default=300.0)

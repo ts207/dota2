@@ -14,11 +14,43 @@ nearest executable book, and settlement fields when known.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements-dev.txt
 cp .env.example .env
 ```
 
-Set `STEAM_API_KEY` in `.env` before running live logging.
+Run the maintained suite from the repository root:
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+Root test discovery is intentionally limited to `tests/`; historical probes
+and scratch experiments are not maintained test modules.
+
+Dependency profiles:
+
+- `requirements-core.txt`: replay, paper validation, reports, and HTTP logger;
+- `requirements-dev.txt`: maintained tests and critical-error lint;
+- `requirements-live.txt`: ValvePython Game Coordinator daemon;
+- `requirements-research.txt`: optional exploratory/model libraries.
+
+## Live authentication
+
+The primary Game Coordinator feed does **not** use a Steam Web API key. It
+requires `STEAM_USERNAME` and a Steam refresh token in `.env`; keep that file
+untracked. Obtain the token through a trusted Steam/ValvePython
+authentication flow. This repository intentionally does not include a login
+script or accept plaintext credentials on a command line.
+
+`STEAM_API_KEY` is optional and is used only when the legacy
+`--allow-web-fallback` path is explicitly enabled. OpenDota settlement also
+works without it.
+
+Install the live stack separately:
+
+```bash
+.venv/bin/python -m pip install -r requirements-live.txt
+```
 
 ## Extract Datasets
 

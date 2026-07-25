@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  maintained-suite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m ruff check .
+      - run: python -m pytest -q
+
+  correctness-invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Causality, contract, ledger, and parity gates
+        run: >-
+          python -m pytest -q
+          tests/test_incremental_feature_recovery.py
+          tests/test_paper_exit_logger.py
+          tests/test_execution_contract.py
+          tests/test_active_strategy_backtest.py
+          tests/test_exposure_manager.py
+          tests/test_compact_logs.py
+          tests/test_live_source_outcomes.py
+          tests/test_systemd_templates.py
+
+  live-stack-import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements-live.txt
+      - name: Import Game Coordinator stack
+        run: >-
+          python -c
+          "import gevent;
+          from steam.client import SteamClient;
+          from dota2.client import Dota2Client;
+          print(gevent.__version__, SteamClient.__name__, Dota2Client.__name__)"

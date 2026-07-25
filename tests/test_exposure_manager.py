@@ -38,7 +38,7 @@ def test_current_strategies_get_limits():
         assert strat in manager.limits
         limit = manager.limits[strat]
         assert limit.strategy_name == strat
-        if getattr(spec, "candidate_group", "") == "control":
+        if getattr(spec, "execution_role", "") in {"control", "disabled"}:
             assert limit.max_entries_per_map == 0
         else:
             assert limit.max_entries_per_map == 1
@@ -223,3 +223,70 @@ def test_benchmark_contamination_portfolio_blocking():
     # gettoplive_candidate should be blocked by primary
     assert pos.iloc[2]["blocked_reason"] == "opposite_side_already_held_portfolio"
 
+
+def test_shadow_strategies_use_independent_virtual_ledgers():
+    manager = ExposureManager()
+    first_strategy = "paper_gettoplive_kill_mom_favorite_hold_v1"
+    second_strategy = "paper_gettoplive_kill_mom_favorite_ask65_gt600_shadow_v1"
+    decisions = pd.DataFrame(
+        [
+            {
+                **_row(
+                    strategy_name=first_strategy,
+                    side="radiant",
+                    decision_id="shadow-1",
+                ),
+                "execution_role": "shadow",
+            },
+            {
+                **_row(
+                    strategy_name=second_strategy,
+                    side="dire",
+                    decision_id="shadow-2",
+                    entry_ns=1000 * 1000 * 1000 + 1,
+                ),
+                "execution_role": "shadow",
+            },
+        ]
+    )
+
+    positions = manager.process_decisions(decisions)
+
+    assert positions["blocked_reason"].isna().all()
+    assert set(positions["risk_ledger"]) == {
+        f"virtual:{first_strategy}",
+        f"virtual:{second_strategy}",
+    }
+    assert not positions["counts_as_real_exposure"].any()
+    assert manager.real_positions_by_map == {}
+
+
+def test_shadow_position_cannot_block_confirmatory_real_risk():
+    manager = ExposureManager()
+    decisions = pd.DataFrame(
+        [
+            {
+                **_row(
+                    strategy_name="paper_gettoplive_kill_mom_favorite_hold_v1",
+                    side="radiant",
+                    decision_id="shadow",
+                ),
+                "execution_role": "shadow",
+            },
+            {
+                **_row(
+                    strategy_name="paper_gettoplive_kill_mom_favorite_hold_v2",
+                    side="dire",
+                    decision_id="confirmatory",
+                    entry_ns=1000 * 1000 * 1000 + 1,
+                ),
+                "execution_role": "confirmatory",
+            },
+        ]
+    )
+
+    positions = manager.process_decisions(decisions)
+
+    assert positions["blocked_reason"].isna().all()
+    assert positions.iloc[1]["risk_ledger"] == "real"
+    assert bool(positions.iloc[1]["counts_as_real_exposure"]) is True

@@ -7,9 +7,9 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-WorkingDirectory=/home/tstuv/dota2
-EnvironmentFile=/home/tstuv/dota2/.env
-ExecStart=/home/tstuv/dota2/.venv/bin/python -m dota2bot paper-position-log \
+WorkingDirectory=__PROJECT_ROOT__
+EnvironmentFile=__ENV_FILE__
+ExecStart=__PYTHON__ -m dota2bot paper-position-log \
     --logs-root logs \
     --input-name paper_validation_settled_decisions_winprob_evfilter_mapequiv_ask20_50_e05_gt900_mom100nonneg \
     --output-name paper_positions \

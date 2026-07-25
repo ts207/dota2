@@ -68,7 +68,16 @@ def run_sizing_report(
 
     # Filter source
     if source == "active":
-        allowed = allowed[allowed["candidate_group"].isin(["primary", "gettoplive_candidate"])]
+        if (
+            strategy_name is None
+            and "execution_role" in allowed.columns
+            and allowed["execution_role"].notna().any()
+        ):
+            allowed = allowed[
+                allowed["execution_role"].astype("string").str.lower().eq("confirmatory")
+            ]
+        else:
+            allowed = allowed[allowed["candidate_group"].isin(["primary", "gettoplive_candidate"])]
     elif source == "primary":
         allowed = allowed[allowed["candidate_group"] == "primary"]
     elif source == "gettoplive":

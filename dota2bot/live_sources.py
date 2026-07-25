@@ -11,7 +11,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 import aiohttp
 
@@ -19,6 +19,7 @@ from .side_features import decode_top_live_tower_state
 
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 CLOB_BOOK_URL = "https://clob.polymarket.com/book"
 GAMMA_MARKETS_URL = "https://gamma-api.polymarket.com/markets"
@@ -52,6 +53,19 @@ class GameSourceResult:
         return iter(self.games)
 
 
+@dataclass
+class ExternalFetchResult(Generic[T]):
+    """Typed result for sources where an empty payload is legitimate."""
+
+    payload: T
+    source: str
+    ok: bool
+    status: str
+    http_status: int | None = None
+    error: str | None = None
+    latency_ms: float | None = None
+
+
 def utc_from_ns(ns: int) -> str:
     return datetime.fromtimestamp(ns / 1_000_000_000, tz=timezone.utc).isoformat()
 
@@ -64,7 +78,7 @@ async def fetch_clob_book(
     session: aiohttp.ClientSession,
     token_id: str,
     timeout_ms: int = 2500,
-) -> dict[str, Any] | None:
+) -> ExternalFetchResult[dict[str, Any] | None]:
     start_ns = time.time_ns()
     try:
         async with session.get(
@@ -74,19 +88,72 @@ async def fetch_clob_book(
             timeout=aiohttp.ClientTimeout(total=timeout_ms / 1000.0),
         ) as resp:
             if resp.status != 200:
-                return None
-            data = await resp.json()
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
-        return None
+                return _fetch_result(
+                    None,
+                    source="polymarket_clob_rest",
+                    ok=False,
+                    status="http_error",
+                    start_ns=start_ns,
+                    http_status=resp.status,
+                    error=f"http_{resp.status}",
+                )
+            try:
+                data = await resp.json()
+            except (json.JSONDecodeError, ValueError, TypeError) as exc:
+                return _fetch_result(
+                    None,
+                    source="polymarket_clob_rest",
+                    ok=False,
+                    status="malformed_response",
+                    start_ns=start_ns,
+                    http_status=resp.status,
+                    error=type(exc).__name__,
+                )
+    except asyncio.TimeoutError as exc:
+        return _fetch_result(
+            None,
+            source="polymarket_clob_rest",
+            ok=False,
+            status="timeout",
+            start_ns=start_ns,
+            error=type(exc).__name__,
+        )
+    except (aiohttp.ClientError, OSError) as exc:
+        return _fetch_result(
+            None,
+            source="polymarket_clob_rest",
+            ok=False,
+            status="transport_error",
+            start_ns=start_ns,
+            error=type(exc).__name__,
+        )
 
     received_at_ns = time.time_ns()
+    if not isinstance(data, dict):
+        return _fetch_result(
+            None,
+            source="polymarket_clob_rest",
+            ok=False,
+            status="malformed_response",
+            start_ns=start_ns,
+            http_status=200,
+            error="payload_not_object",
+        )
     best_bid, bid_size = _best_bid(data.get("bids") or [])
     best_ask, ask_size = _best_ask(data.get("asks") or [])
     if best_bid is None and best_ask is None:
-        return None
+        return _fetch_result(
+            None,
+            source="polymarket_clob_rest",
+            ok=False,
+            status="empty_book",
+            start_ns=start_ns,
+            http_status=200,
+            error="no_positive_levels",
+        )
     spread = best_ask - best_bid if best_bid is not None and best_ask is not None else None
     mid = (best_bid + best_ask) / 2.0 if best_bid is not None and best_ask is not None else (best_ask or best_bid)
-    return {
+    book = {
         "book_event_id": f"B_{uuid.uuid4().hex[:12]}",
         "asset_id": str(token_id),
         "received_at_utc": utc_from_ns(received_at_ns),
@@ -101,6 +168,14 @@ async def fetch_clob_book(
         "refresh_latency_ns": received_at_ns - start_ns,
         "source": "polymarket_clob_rest",
     }
+    return ExternalFetchResult(
+        payload=book,
+        source="polymarket_clob_rest",
+        ok=True,
+        status="ok",
+        http_status=200,
+        latency_ms=(received_at_ns - start_ns) / 1_000_000.0,
+    )
 
 
 async def fetch_gc_games(session: aiohttp.ClientSession) -> GameSourceResult:
@@ -388,13 +463,19 @@ async def fetch_opendota_match_outcome(session: aiohttp.ClientSession, match_id:
     }
 
 
-async def fetch_active_gamma_markets(session: aiohttp.ClientSession, limit: int = 1000) -> list[dict[str, Any]]:
+async def fetch_active_gamma_markets(
+    session: aiohttp.ClientSession,
+    limit: int = 1000,
+) -> ExternalFetchResult[list[dict[str, Any]]]:
+    start_ns = time.time_ns()
     urls_params = [
         {"active": "true", "closed": "false", "limit": str(limit)},
         {"active": "true", "closed": "false", "limit": str(limit), "series_slug": "dota-2"},
     ]
     seen_event_ids: set[str] = set()
     events: list[dict[str, Any]] = []
+    statuses: list[int] = []
+    errors: list[str] = []
     for params in urls_params:
         try:
             async with session.get(
@@ -403,16 +484,27 @@ async def fetch_active_gamma_markets(session: aiohttp.ClientSession, limit: int 
                 headers={"Accept-Encoding": "gzip, deflate"},
                 timeout=aiohttp.ClientTimeout(total=10.0),
             ) as resp:
+                statuses.append(resp.status)
                 if resp.status == 200:
-                    resp_json = await resp.json()
+                    try:
+                        resp_json = await resp.json()
+                    except (json.JSONDecodeError, ValueError, TypeError) as exc:
+                        errors.append(f"malformed_response:{type(exc).__name__}")
+                        continue
                     if isinstance(resp_json, list):
                         for ev in resp_json:
                             eid = str(ev.get("id") or "")
                             if eid and eid not in seen_event_ids:
                                 seen_event_ids.add(eid)
                                 events.append(ev)
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, json.JSONDecodeError):
-            pass
+                    else:
+                        errors.append("malformed_response:payload_not_list")
+                else:
+                    errors.append(f"http_{resp.status}")
+        except asyncio.TimeoutError as exc:
+            errors.append(f"timeout:{type(exc).__name__}")
+        except (aiohttp.ClientError, OSError) as exc:
+            errors.append(f"transport_error:{type(exc).__name__}")
 
     out = []
     for event in events:
@@ -422,7 +514,48 @@ async def fetch_active_gamma_markets(session: aiohttp.ClientSession, limit: int 
                 market["groupItemTitle"] = str(market.get("groupItemTitle") or "") + " " + teams_text
                 market["events"] = [event]
                 out.append(market)
-    return out
+    ok = any(status == 200 for status in statuses) and not (
+        not events and errors and all(error.startswith("malformed_response") for error in errors)
+    )
+    if ok:
+        status = "ok"
+        error = None
+    elif errors:
+        status = errors[0].split(":", 1)[0]
+        error = errors[0]
+    else:
+        status = "no_response"
+        error = "no_response"
+    return _fetch_result(
+        out,
+        source="polymarket_gamma",
+        ok=ok,
+        status=status,
+        start_ns=start_ns,
+        http_status=200 if ok else next((code for code in statuses if code != 200), None),
+        error=error,
+    )
+
+
+def _fetch_result(
+    payload: T,
+    *,
+    source: str,
+    ok: bool,
+    status: str,
+    start_ns: int,
+    http_status: int | None = None,
+    error: str | None = None,
+) -> ExternalFetchResult[T]:
+    return ExternalFetchResult(
+        payload=payload,
+        source=source,
+        ok=ok,
+        status=status,
+        http_status=http_status,
+        error=error,
+        latency_ms=(time.time_ns() - start_ns) / 1_000_000.0,
+    )
 
 
 def filter_dota_gamma_markets(markets: list[dict[str, Any]]) -> list[dict[str, Any]]:

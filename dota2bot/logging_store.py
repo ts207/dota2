@@ -9,6 +9,7 @@ from typing import Iterable, Mapping
 import pandas as pd
 
 from .schemas import DECISION_COLUMNS, LIVE_BINDING_REJECT_COLUMNS, LIVE_BOOK_COLUMNS, LIVE_GAME_COLUMNS, LIVE_HEALTH_COLUMNS, SIDE_SNAPSHOT_COLUMNS
+from .table_lock import table_lock
 
 
 class ParquetAppendLog:
@@ -35,12 +36,13 @@ class ParquetAppendLog:
     def flush(self) -> Path | None:
         if not self._buffer:
             return None
-        out = self.path / f"part-{time.time_ns()}.parquet"
-        out_tmp = out.with_suffix(".parquet.tmp")
-        df = pd.DataFrame(self._buffer, columns=self.columns)
-        df.to_parquet(out_tmp, index=False, compression="zstd")
-        out_tmp.rename(out)
-        self._buffer.clear()
+        with table_lock(self.path, exclusive=False):
+            out = self.path / f"part-{time.time_ns()}.parquet"
+            out_tmp = out.with_suffix(".parquet.tmp")
+            df = pd.DataFrame(self._buffer, columns=self.columns)
+            df.to_parquet(out_tmp, index=False, compression="zstd")
+            out_tmp.rename(out)
+            self._buffer.clear()
         return out
 
 

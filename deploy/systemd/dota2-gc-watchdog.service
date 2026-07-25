@@ -8,10 +8,10 @@ Description=Dota2 Bot – GC Feed Watchdog (restart on silent GC disconnect)
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/tstuv/dota2
-EnvironmentFile=/home/tstuv/dota2/.env
-Environment=PYTHONPATH=/home/tstuv/dota2
-ExecStart=/home/tstuv/dota2/.venv/bin/python scripts/gc_watchdog.py --logs-root logs
+WorkingDirectory=__PROJECT_ROOT__
+EnvironmentFile=__ENV_FILE__
+Environment=PYTHONPATH=__PROJECT_ROOT__
+ExecStart=__PYTHON__ scripts/gc_watchdog.py --logs-root logs
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=dota2-gc-watchdog

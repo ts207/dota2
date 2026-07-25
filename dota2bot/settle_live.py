@@ -24,6 +24,7 @@ from .live_logger import (
 )
 from .live_sources import fetch_match_outcome, utc_from_ns
 from .schemas import SIDE_SNAPSHOT_COLUMNS
+from .table_lock import table_lock
 
 
 OUTCOME_COLUMNS = [
@@ -267,19 +268,21 @@ async def _fetch_outcomes(match_ids: list[str], concurrency: int) -> list[dict[s
 
 
 def _read_outcome_cache(path: Path) -> dict[str, dict[str, Any]]:
-    latest = path / "latest.parquet"
-    if not latest.exists():
-        return {}
-    frame = pd.read_parquet(latest)
+    with table_lock(path, exclusive=False):
+        latest = path / "latest.parquet"
+        if not latest.exists():
+            return {}
+        frame = pd.read_parquet(latest)
     return {str(row["match_id"]): row for row in frame.to_dict(orient="records")}
 
 
 def _read_parquet_dir(path: Path) -> pd.DataFrame:
-    con = duckdb.connect()
-    return con.execute(
-        "select * from read_parquet(?, union_by_name=true)",
-        [str(path / "*.parquet")],
-    ).fetchdf()
+    with table_lock(path, exclusive=False):
+        con = duckdb.connect()
+        return con.execute(
+            "select * from read_parquet(?, union_by_name=true)",
+            [str(path / "*.parquet")],
+        ).fetchdf()
 
 
 def _outcome_row(match_id: str, outcome: dict[str, Any] | None) -> dict[str, Any]:
