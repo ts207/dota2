@@ -263,12 +263,15 @@ async def fetch_clob_market_info(
             http_status=200,
             error="payload_missing_tokens",
         )
-    received_at_ns = time.time_ns()
+    received = capture_receive_time()
+    received_at_ns = received.wall_ns
     fee = data.get("fd") if isinstance(data.get("fd"), dict) else {}
     normalized = {
         "condition_id": str(condition_id),
         "received_at_utc": utc_from_ns(received_at_ns),
         "received_at_ns": received_at_ns,
+        "received_monotonic_ns": received.monotonic_ns,
+        "clock_boot_id": received.clock_id,
         "minimum_order_size": _float_or_none(data.get("mos")),
         "minimum_tick_size": _float_or_none(data.get("mts")),
         "maker_base_fee_bps": _float_or_none(data.get("mbf")),

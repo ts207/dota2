@@ -6,7 +6,11 @@ import math
 import pandas as pd
 
 from dota2bot.execution_costs import MarketExecutionParameters
-from dota2bot.maker_fill_simulator import MakerOrder, simulate_maker_order
+from dota2bot.maker_fill_simulator import (
+    MakerOrder,
+    simulate_maker_order,
+    simulate_maker_orders,
+)
 
 
 def _parameters() -> MarketExecutionParameters:
@@ -257,3 +261,65 @@ def test_fill_markout_uses_same_valid_segment():
 
     assert result["status"] == "full_fill"
     assert math.isclose(result["markout_1000ms"], 0.04)
+    assert math.isclose(result["liquidation_markout_1000ms"], 0.03)
+    assert result["markout_state_age_ms_1000ms"] == 0
+
+
+def test_batch_simulation_uses_metadata_known_at_order_time():
+    books = pd.DataFrame(
+        [
+            _book(900_000_000, bid_depth=0, best_bid=0.49),
+            _book(1_100_000_000, bid_depth=0, best_bid=0.49),
+        ]
+    )
+    trades = pd.DataFrame([_trade(1_500_000_000, 5)])
+    orders = pd.DataFrame(
+        [
+            {
+                "order_id": "order",
+                "asset_id": "token",
+                "side": "BUY",
+                "price": 0.50,
+                "size": 5,
+                "submitted_monotonic_ns": 1_000_000_000,
+                "clock_boot_id": "boot",
+                "strategy_name": "stable_state_discount_maker_v1",
+                "maker_contract_hash": "a" * 64,
+                "fair_model_hash": "b" * 64,
+                "settlement_equivalence_id": "equivalent",
+                "settlement_rule_hash": "c" * 64,
+                "match_id": "match",
+                "league_id": "league",
+                "settled_win": True,
+            }
+        ]
+    )
+    metadata = pd.DataFrame(
+        [
+            {
+                "metadata_event_id": "past",
+                "token_id": "token",
+                "condition_id": "condition",
+                "minimum_tick_size": 0.01,
+                "minimum_order_size": 5,
+                "received_monotonic_ns": 500_000_000,
+                "clock_boot_id": "boot",
+            },
+            {
+                "metadata_event_id": "future",
+                "token_id": "token",
+                "condition_id": "condition",
+                "minimum_tick_size": 0.10,
+                "minimum_order_size": 50,
+                "received_monotonic_ns": 2_000_000_000,
+                "clock_boot_id": "boot",
+            },
+        ]
+    )
+
+    results = simulate_maker_orders(orders, books, trades, metadata)
+
+    assert set(results["metadata_event_id"]) == {"past"}
+    assert set(results["strategy_name"]) == {
+        "stable_state_discount_maker_v1"
+    }

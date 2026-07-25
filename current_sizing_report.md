@@ -1,5 +1,9 @@
 # Sizing Report
 
+> **SUPERSEDED — NOT PROMOTION EVIDENCE.** This report sizes the failed legacy
+> family using fixed execution stress. It must not be used for capital
+> allocation, maker evaluation, or live authorization.
+
 Source: active (bankroll=$1000.0, max_shares=25.0, map_cap=$200.0)
 
 ## Main Summary

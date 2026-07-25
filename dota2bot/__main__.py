@@ -59,6 +59,15 @@ from .maker_fill_simulator import (
     format_maker_fill_report,
     run_maker_fill_report,
 )
+from .maker_promotion import (
+    add_maker_promotion_args,
+    format_maker_promotion_report,
+    run_maker_promotion_report,
+)
+from .stable_state_maker import (
+    add_stable_state_maker_args,
+    run_stable_state_maker_candidates,
+)
 from .paper_strategy_logger import (
     add_freeze_paper_model_args,
     add_paper_log_args,
@@ -135,6 +144,18 @@ def main() -> None:
         help="simulate passive queue fills under three conservative scenarios",
     )
     add_maker_fill_args(maker_fill)
+
+    maker_candidates = sub.add_parser(
+        "stable-state-maker-candidates",
+        help="generate frozen one-sided stable-state maker research orders",
+    )
+    add_stable_state_maker_args(maker_candidates)
+
+    maker_promotion = sub.add_parser(
+        "maker-promotion-report",
+        help="apply maker-specific fill, markout, concentration, and inference gates",
+    )
+    add_maker_promotion_args(maker_promotion)
 
     audit = sub.add_parser("audit-logs", help="summarize live parquet log quality")
     add_audit_args(audit)
@@ -236,6 +257,7 @@ def main() -> None:
                 discover_dota=args.discover_dota,
                 max_tokens=args.max_tokens,
                 heartbeat_sec=args.heartbeat_sec,
+                pong_timeout_sec=args.pong_timeout_sec,
                 rest_reconcile_sec=args.rest_reconcile_sec,
                 subscription_refresh_sec=args.subscription_refresh_sec,
                 flush_interval_sec=args.flush_interval_sec,
@@ -269,6 +291,42 @@ def main() -> None:
             optimistic_cancellation_fraction=args.optimistic_cancellation_fraction,
         )
         rendered = format_maker_fill_report(result, args.format)
+        if args.output:
+            Path(args.output).write_text(rendered, encoding="utf-8")
+        print(rendered)
+    elif args.command == "stable-state-maker-candidates":
+        candidates = run_stable_state_maker_candidates(
+            logs_root=Path(args.logs_root),
+            scores_path=Path(args.scores),
+        )
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if output.suffix.lower() == ".csv":
+            candidates.to_csv(output, index=False)
+        elif output.suffix.lower() in {".parquet", ".pq"}:
+            candidates.to_parquet(output, index=False, compression="zstd")
+        else:
+            raise ValueError("candidate output must be CSV or Parquet")
+        print(
+            json.dumps(
+                {
+                    "candidate_orders": int(len(candidates)),
+                    "output": str(output),
+                    "strategy_name": (
+                        str(candidates["strategy_name"].iloc[0])
+                        if not candidates.empty
+                        else "stable_state_discount_maker_v1"
+                    ),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    elif args.command == "maker-promotion-report":
+        result = run_maker_promotion_report(
+            fill_results_path=Path(args.fill_results),
+        )
+        rendered = format_maker_promotion_report(result, args.format)
         if args.output:
             Path(args.output).write_text(rendered, encoding="utf-8")
         print(rendered)

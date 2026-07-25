@@ -1,5 +1,10 @@
 # Dota 2 Paper Validation Preregistration
 
+> **SUPERSEDED — RESEARCH ONLY.** The registered kill-momentum family failed
+> historical and development promotion. This document authorizes no current
+> validation epoch, position, or live order. Maker research is governed by the
+> content-addressed `stable_state_discount_maker_v1` research contract.
+
 Created: 2026-07-09
 
 This document defines the next validation window for the Dota 2 paper-trading

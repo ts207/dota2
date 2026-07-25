@@ -10,7 +10,7 @@ from typing import Any, Iterable
 from .schemas import RECONSTRUCTED_BOOK_COLUMNS
 
 
-BOOK_RECONSTRUCTION_VERSION = "clob_book_reconstruction_v1"
+BOOK_RECONSTRUCTION_VERSION = "clob_book_reconstruction_v2"
 _MUTATING_EVENTS = {"book", "price_change"}
 
 
@@ -23,7 +23,7 @@ class _AssetBook:
     quality_reason: str = "awaiting_ws_snapshot"
     segment_id: str = ""
     book_hash: str | None = None
-    last_monotonic_ns: int | None = None
+    last_order_key: tuple[int, int] | None = None
 
 
 class OrderBookReconstructor:
@@ -48,7 +48,16 @@ class OrderBookReconstructor:
         if not asset_id:
             return None
         book = self._books.setdefault(asset_id, _AssetBook())
-        observed_ns = _int_or_none(event.get("received_monotonic_ns"))
+        order_key = _event_order_key(event)
+
+        if (
+            event_type in _MUTATING_EVENTS
+            and order_key is not None
+            and book.last_order_key is not None
+            and order_key <= book.last_order_key
+        ):
+            self._invalidate(book, "nonmonotonic_event_order")
+            return self._state_row(event, book)
 
         if event_type == "book":
             self._apply_snapshot(book, event, levels)
@@ -59,14 +68,8 @@ class OrderBookReconstructor:
         else:
             return None
 
-        if (
-            observed_ns is not None
-            and book.last_monotonic_ns is not None
-            and observed_ns < book.last_monotonic_ns
-        ):
-            self._invalidate(book, "nonmonotonic_receive_time")
-        if observed_ns is not None:
-            book.last_monotonic_ns = observed_ns
+        if event_type in _MUTATING_EVENTS and order_key is not None:
+            book.last_order_key = order_key
         return self._state_row(event, book)
 
     def invalidate(
@@ -88,7 +91,7 @@ class OrderBookReconstructor:
         for asset_id in targets:
             book = self._books.setdefault(asset_id, _AssetBook())
             self._invalidate(book, reason)
-            book.last_monotonic_ns = received_monotonic_ns
+            book.last_order_key = None
             rows.append(
                 self._state_row(
                     {
@@ -206,6 +209,7 @@ class OrderBookReconstructor:
         row = {
             "reconstruction_version": BOOK_RECONSTRUCTION_VERSION,
             "source_event_id": event.get("event_id"),
+            "source_message_index": event.get("message_index"),
             "connection_id": event.get("connection_id"),
             "source_event_type": event.get("event_type"),
             "market_id": event.get("market_id") or book.market_id,
@@ -284,6 +288,16 @@ def _int_or_none(value: Any) -> int | None:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _event_order_key(event: dict[str, Any]) -> tuple[int, int] | None:
+    observed_ns = _int_or_none(event.get("received_monotonic_ns"))
+    if observed_ns is None:
+        return None
+    message_index = _int_or_none(event.get("message_index"))
+    if message_index is None:
+        message_index = -1
+    return observed_ns, message_index
 
 
 def _float_or_none(value: Any) -> float | None:

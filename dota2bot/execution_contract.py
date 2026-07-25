@@ -19,10 +19,17 @@ SETTLEMENT_POLICY_VERSION = "binary_settlement_v1"
 IMPLEMENTATION_FILES = (
     "dota2bot/execution_contract.py",
     "dota2bot/execution_costs.py",
+    "dota2bot/contract_router.py",
     "dota2bot/exposure_manager.py",
     "dota2bot/family_registry.py",
     "dota2bot/live_logger.py",
     "dota2bot/live_sources.py",
+    "dota2bot/maker_contract.py",
+    "dota2bot/maker_fill_simulator.py",
+    "dota2bot/maker_promotion.py",
+    "dota2bot/microstructure_quality.py",
+    "dota2bot/microstructure_reaction.py",
+    "dota2bot/microstructure_recorder.py",
     "dota2bot/paper_exit_logger.py",
     "dota2bot/paper_position_logger.py",
     "dota2bot/paper_strategy_logger.py",
@@ -31,6 +38,7 @@ IMPLEMENTATION_FILES = (
     "dota2bot/side_features.py",
     "dota2bot/strategies.py",
     "dota2bot/strategy_contract.py",
+    "dota2bot/stable_state_maker.py",
     "dota2bot/transition_features.py",
 )
 
@@ -60,6 +68,8 @@ def build_execution_contract(
         load_family_registry,
         registry_sha256,
     )
+    from .maker_contract import build_maker_research_contract
+    from .stable_state_maker import StableStateMakerConfig
 
     root = repository_root or Path(__file__).resolve().parents[1]
     manifest_path = artifact_dir / MODEL_MANIFEST_FILENAME
@@ -84,6 +94,10 @@ def build_execution_contract(
         for relative in IMPLEMENTATION_FILES
         if (root / relative).is_file()
     }
+    maker_contract = build_maker_research_contract(
+        repository_root=root,
+        strategy_config=asdict(StableStateMakerConfig()),
+    )
     limits = {
         name: asdict(limit)
         for name, limit in sorted(DEFAULT_LIMITS.items())
@@ -104,6 +118,7 @@ def build_execution_contract(
             "sha256": registry_sha256(repository_root=root),
             "registry": load_family_registry(repository_root=root),
         },
+        "maker_research": maker_contract,
         "features": {
             "schema_version": FEATURE_SCHEMA_VERSION,
             "implementation_hashes": implementation_hashes,

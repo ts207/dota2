@@ -13,7 +13,7 @@ import pandas as pd
 
 
 DEFAULT_HORIZONS_MS = (100, 250, 500, 1000, 2000, 5000, 10000, 30000)
-REACTION_ANALYSIS_VERSION = "gc_book_reaction_v1"
+REACTION_ANALYSIS_VERSION = "gc_book_reaction_v2"
 
 
 def detect_gc_state_events(
@@ -60,70 +60,105 @@ def detect_gc_state_events(
     frame["_radiant_score"] = pd.to_numeric(frame["radiant_score"], errors="coerce")
     frame["_dire_score"] = pd.to_numeric(frame["dire_score"], errors="coerce")
     frame["_radiant_lead"] = pd.to_numeric(frame["radiant_lead"], errors="coerce")
-    frame["_side_score"] = frame["_radiant_score"].where(
-        frame["_is_radiant"], frame["_dire_score"]
-    )
-    frame["_opponent_score"] = frame["_dire_score"].where(
-        frame["_is_radiant"], frame["_radiant_score"]
-    )
-    frame["_side_networth"] = frame["_radiant_lead"].where(
-        frame["_is_radiant"], -frame["_radiant_lead"]
-    )
     keys = ["match_id", "current_game_number", "token_id", "clock_boot_id"]
     frame = (
         frame.sort_values(keys + ["received_monotonic_ns"], kind="stable")
         .drop_duplicates(keys + ["received_monotonic_ns"], keep="last")
         .reset_index(drop=True)
     )
-    grouped = frame.groupby(keys, sort=False, dropna=False)
-    frame["_side_score_delta"] = grouped["_side_score"].diff()
-    frame["_opponent_score_delta"] = grouped["_opponent_score"].diff()
-    frame["_side_networth_delta"] = grouped["_side_networth"].diff()
+    state_keys = [
+        "match_id",
+        "current_game_number",
+        "clock_boot_id",
+        "received_monotonic_ns",
+    ]
+    states = (
+        frame.sort_values(state_keys + ["token_id"], kind="stable")
+        .drop_duplicates(state_keys, keep="last")
+        .copy()
+    )
+    map_keys = ["match_id", "current_game_number", "clock_boot_id"]
+    grouped = states.groupby(map_keys, sort=False, dropna=False)
+    states["_radiant_score_delta"] = grouped["_radiant_score"].diff()
+    states["_dire_score_delta"] = grouped["_dire_score"].diff()
+    states["_radiant_lead_delta"] = grouped["_radiant_lead"].diff()
 
     events: list[dict[str, Any]] = []
-    for row in frame.to_dict(orient="records"):
-        common = {
-            "match_id": row.get("match_id"),
-            "current_game_number": row.get("current_game_number"),
-            "market_id": row.get("market_id"),
-            "token_id": str(row.get("token_id") or ""),
-            "side": row.get("side"),
-            "league_id": row.get("league_id"),
-            "event_received_at_ns": row.get("received_at_ns"),
-            "event_monotonic_ns": int(row["received_monotonic_ns"]),
-            "clock_boot_id": row["clock_boot_id"],
-            "game_time_sec": row.get("game_time_sec"),
-            "pre_event_market_ask": row.get("book_best_ask"),
-            "event_time_basis": "first_local_gc_detection",
-        }
-        side_kills = _positive(row.get("_side_score_delta"))
-        opponent_kills = _positive(row.get("_opponent_score_delta"))
-        if side_kills:
-            events.append(
-                _event_row(
-                    common,
-                    event_type="kill_for",
-                    direction=1,
-                    magnitude=side_kills,
-                )
+    for state in states.to_dict(orient="records"):
+        radiant_kills = _positive(state.get("_radiant_score_delta")) or 0.0
+        dire_kills = _positive(state.get("_dire_score_delta")) or 0.0
+        networth_delta = _float_or_none(state.get("_radiant_lead_delta")) or 0.0
+        components: list[dict[str, float | str]] = []
+        if radiant_kills:
+            components.append({"type": "radiant_kills", "magnitude": radiant_kills})
+        if dire_kills:
+            components.append({"type": "dire_kills", "magnitude": dire_kills})
+        if abs(networth_delta) >= min_networth_jump:
+            components.append(
+                {
+                    "type": "radiant_networth_change",
+                    "magnitude": networth_delta,
+                }
             )
-        if opponent_kills:
-            events.append(
-                _event_row(
-                    common,
-                    event_type="kill_against",
-                    direction=-1,
-                    magnitude=opponent_kills,
-                )
+        if not components:
+            continue
+        radiant_direction = _sign(networth_delta)
+        if abs(networth_delta) < min_networth_jump:
+            radiant_direction = _sign(radiant_kills - dire_kills)
+        if radiant_direction == 0:
+            continue
+        event_ns = int(state["received_monotonic_ns"])
+        canonical_event_id = _canonical_event_id(
+            match_id=state.get("match_id"),
+            game_number=state.get("current_game_number"),
+            clock_boot_id=state.get("clock_boot_id"),
+            event_ns=event_ns,
+        )
+        state_rows = frame[
+            frame["match_id"].eq(state.get("match_id"))
+            & frame["current_game_number"].eq(state.get("current_game_number"))
+            & frame["clock_boot_id"].eq(state.get("clock_boot_id"))
+            & frame["received_monotonic_ns"].eq(event_ns)
+        ]
+        for token_row in (
+            state_rows.sort_values("token_id", kind="stable")
+            .drop_duplicates("token_id", keep="last")
+            .to_dict(orient="records")
+        ):
+            token_direction = (
+                radiant_direction
+                if bool(token_row["_is_radiant"])
+                else -radiant_direction
             )
-        networth_delta = _float_or_none(row.get("_side_networth_delta"))
-        if networth_delta is not None and abs(networth_delta) >= min_networth_jump:
+            common = {
+                "canonical_event_id": canonical_event_id,
+                "match_id": token_row.get("match_id"),
+                "current_game_number": token_row.get("current_game_number"),
+                "market_id": token_row.get("market_id"),
+                "token_id": str(token_row.get("token_id") or ""),
+                "side": token_row.get("side"),
+                "league_id": token_row.get("league_id"),
+                "event_received_at_ns": token_row.get("received_at_ns"),
+                "event_monotonic_ns": event_ns,
+                "clock_boot_id": token_row["clock_boot_id"],
+                "game_time_sec": token_row.get("game_time_sec"),
+                "pre_event_market_ask": token_row.get("book_best_ask"),
+                "event_time_basis": "first_local_gc_detection",
+                "components_json": json.dumps(
+                    components,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+            }
             events.append(
                 _event_row(
                     common,
-                    event_type="networth_jump",
-                    direction=1 if networth_delta > 0 else -1,
-                    magnitude=abs(networth_delta),
+                    event_type="state_bundle",
+                    direction=token_direction,
+                    magnitude=max(
+                        abs(networth_delta),
+                        radiant_kills + dire_kills,
+                    ),
                 )
             )
     return pd.DataFrame(events)
@@ -136,10 +171,12 @@ def build_reaction_curve(
     *,
     horizons_ms: Iterable[int] = DEFAULT_HORIZONS_MS,
     max_state_age_ms: int = 2000,
+    minimum_reprice_move: float = 0.005,
 ) -> pd.DataFrame:
     """Measure state known at each horizon without using future book values."""
     required_events = {
         "event_id",
+        "canonical_event_id",
         "token_id",
         "event_type",
         "direction",
@@ -192,12 +229,20 @@ def build_reaction_curve(
                 event_ns=event_ns,
                 target_ns=target_ns,
                 max_state_age_ms=max_state_age_ms,
+                max_baseline_age_ms=min(max_state_age_ms, horizon_ms),
             )
             valid = quality_reason == "ok"
             baseline_mid = _mid(baseline) if valid else None
             observed_mid = _mid(observed) if valid else None
             first_reprice_ms = (
-                _first_reprice_ms(states, baseline, event_ns, target_ns)
+                _first_reprice_ms(
+                    states,
+                    baseline,
+                    event_ns,
+                    target_ns,
+                    direction=int(event["direction"]),
+                    minimum_move=minimum_reprice_move,
+                )
                 if valid
                 else None
             )
@@ -244,6 +289,37 @@ def build_reaction_curve(
                     and _number(baseline, "best_ask") is not None
                     else None
                 ),
+                "directional_bid_change": (
+                    direction
+                    * (
+                        _number(observed, "best_bid")
+                        - _number(baseline, "best_bid")
+                    )
+                    if valid
+                    and _number(observed, "best_bid") is not None
+                    and _number(baseline, "best_bid") is not None
+                    else None
+                ),
+                "directional_ask_change": (
+                    direction
+                    * (
+                        _number(observed, "best_ask")
+                        - _number(baseline, "best_ask")
+                    )
+                    if valid
+                    and _number(observed, "best_ask") is not None
+                    and _number(baseline, "best_ask") is not None
+                    else None
+                ),
+                "pretrend_directional_mid_change": _pretrend(
+                    states,
+                    baseline=baseline,
+                    event_ns=event_ns,
+                    horizon_ms=horizon_ms,
+                    direction=direction,
+                )
+                if valid
+                else None,
                 "observed_spread": _spread(observed) if valid else None,
                 "observed_best_bid_size": (
                     _number(observed, "best_bid_size") if valid else None
@@ -287,6 +363,9 @@ def summarize_reaction_curve(curve: pd.DataFrame) -> dict[str, Any]:
     return {
         "analysis_version": REACTION_ANALYSIS_VERSION,
         "event_rows": int(curve["event_id"].nunique()) if not curve.empty else 0,
+        "canonical_event_rows": (
+            int(curve["canonical_event_id"].nunique()) if not curve.empty else 0
+        ),
         "curve_rows": int(len(curve)),
         "valid_curve_rows": int(len(valid)),
         "invalid_curve_rows": int(len(curve) - len(valid)),
@@ -397,6 +476,25 @@ def _event_row(
     }
 
 
+def _canonical_event_id(
+    *,
+    match_id: Any,
+    game_number: Any,
+    clock_boot_id: Any,
+    event_ns: int,
+) -> str:
+    return hashlib.sha256(
+        "|".join(
+            [
+                str(match_id or ""),
+                str(game_number or ""),
+                str(clock_boot_id or ""),
+                str(event_ns),
+            ]
+        ).encode("utf-8")
+    ).hexdigest()
+
+
 def _records_by_clock_and_asset(
     frame: pd.DataFrame,
     *,
@@ -404,7 +502,13 @@ def _records_by_clock_and_asset(
     time_col: str,
 ) -> dict[tuple[str, str], list[dict[str, Any]]]:
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for row in frame.sort_values(time_col, kind="stable").to_dict(orient="records"):
+    sort_columns = [time_col]
+    for candidate in ("source_message_index", "message_index", "event_id"):
+        if candidate in frame.columns:
+            sort_columns.append(candidate)
+    for row in frame.sort_values(sort_columns, kind="stable").to_dict(
+        orient="records"
+    ):
         key = (str(row.get("clock_boot_id") or ""), str(row.get(asset_col) or ""))
         if not all(key):
             continue
@@ -431,6 +535,10 @@ def _trade_groups(
         frame["received_monotonic_ns"], errors="coerce"
     )
     frame = frame[frame["received_monotonic_ns"].notna()].copy()
+    frame["_trade_identity"] = frame.apply(_trade_identity, axis=1)
+    frame = frame.drop_duplicates("_trade_identity", keep="first").drop(
+        columns=["_trade_identity"]
+    )
     return _records_by_clock_and_asset(
         frame,
         asset_col="asset_id",
@@ -455,6 +563,7 @@ def _reaction_quality(
     event_ns: int,
     target_ns: int,
     max_state_age_ms: int,
+    max_baseline_age_ms: int,
 ) -> str:
     if baseline is None:
         return "missing_baseline_book"
@@ -471,7 +580,7 @@ def _reaction_quality(
     baseline_age = event_ns - int(baseline["received_monotonic_ns"])
     observed_age = target_ns - int(observed["received_monotonic_ns"])
     maximum = max_state_age_ms * 1_000_000
-    if baseline_age < 0 or baseline_age > maximum:
+    if baseline_age < 0 or baseline_age > max_baseline_age_ms * 1_000_000:
         return "stale_baseline_book"
     if observed_age < 0 or observed_age > maximum:
         return "stale_horizon_book"
@@ -485,8 +594,13 @@ def _first_reprice_ms(
     baseline: dict[str, Any],
     event_ns: int,
     target_ns: int,
+    *,
+    direction: int,
+    minimum_move: float,
 ) -> float | None:
-    baseline_quote = (_number(baseline, "best_bid"), _number(baseline, "best_ask"))
+    baseline_mid = _mid(baseline)
+    if baseline_mid is None:
+        return None
     segment_id = baseline.get("segment_id")
     for state in states:
         observed_ns = int(state["received_monotonic_ns"])
@@ -496,10 +610,37 @@ def _first_reprice_ms(
             break
         if not _bool_or_none(state.get("is_valid")) or state.get("segment_id") != segment_id:
             break
-        quote = (_number(state, "best_bid"), _number(state, "best_ask"))
-        if quote != baseline_quote:
+        observed_mid = _mid(state)
+        if (
+            observed_mid is not None
+            and direction * (observed_mid - baseline_mid) >= minimum_move
+        ):
             return (observed_ns - event_ns) / 1_000_000.0
     return None
+
+
+def _pretrend(
+    states: list[dict[str, Any]],
+    *,
+    baseline: dict[str, Any] | None,
+    event_ns: int,
+    horizon_ms: int,
+    direction: int,
+) -> float | None:
+    if baseline is None:
+        return None
+    previous = _state_at_or_before(states, event_ns - horizon_ms * 1_000_000)
+    if (
+        previous is None
+        or not _bool_or_none(previous.get("is_valid"))
+        or previous.get("segment_id") != baseline.get("segment_id")
+    ):
+        return None
+    previous_mid = _mid(previous)
+    baseline_mid = _mid(baseline)
+    if previous_mid is None or baseline_mid is None:
+        return None
+    return direction * (baseline_mid - previous_mid)
 
 
 def _trade_volume(
@@ -522,6 +663,26 @@ def _trade_volume(
         elif str(trade.get("side") or "").upper() == "SELL":
             sell += size
     return buy, sell
+
+
+def _trade_identity(row: pd.Series) -> str:
+    transaction_hash = row.get("transaction_hash")
+    if transaction_hash not in (None, "") and pd.notna(transaction_hash):
+        return f"transaction:{transaction_hash}"
+    event_id = row.get("event_id")
+    if event_id not in (None, "") and pd.notna(event_id):
+        return f"event:{event_id}"
+    return "fallback:" + "|".join(
+        str(row.get(column) or "")
+        for column in (
+            "asset_id",
+            "clock_boot_id",
+            "received_monotonic_ns",
+            "price",
+            "size",
+            "side",
+        )
+    )
 
 
 def _read_parquet_dir(path: Path, *, allow_missing: bool = False) -> pd.DataFrame:
@@ -558,6 +719,14 @@ def _number(row: dict[str, Any] | None, key: str) -> float | None:
 def _positive(value: Any) -> float | None:
     parsed = _float_or_none(value)
     return parsed if parsed is not None and parsed > 0 else None
+
+
+def _sign(value: float) -> int:
+    if value > 0:
+        return 1
+    if value < 0:
+        return -1
+    return 0
 
 
 def _float_or_none(value: Any) -> float | None:

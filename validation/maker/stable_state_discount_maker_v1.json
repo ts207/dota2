@@ -1,0 +1,14 @@
+{
+  "adverse_selection_buffer": 0.01,
+  "cancel_latency_ms": 100,
+  "confidence_z": 1.645,
+  "maximum_book_age_ms": 250,
+  "maximum_fair_probability": 0.95,
+  "maximum_rest_ms": 30000,
+  "minimum_edge": 0.03,
+  "minimum_fair_probability": 0.05,
+  "order_size": 5.0,
+  "stability_window_ms": 5000,
+  "strategy_name": "stable_state_discount_maker_v1",
+  "submit_latency_ms": 100
+}

@@ -309,6 +309,7 @@ MICROSTRUCTURE_CONNECTION_COLUMNS = [
 RECONSTRUCTED_BOOK_COLUMNS = [
     "reconstruction_version",
     "source_event_id",
+    "source_message_index",
     "connection_id",
     "source_event_type",
     "market_id",
@@ -340,6 +341,8 @@ MARKET_METADATA_COLUMNS = [
     "outcome",
     "received_at_utc",
     "received_at_ns",
+    "received_monotonic_ns",
+    "clock_boot_id",
     "minimum_order_size",
     "minimum_tick_size",
     "maker_base_fee_bps",

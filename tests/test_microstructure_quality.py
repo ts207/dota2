@@ -107,13 +107,92 @@ def test_quality_report_is_ready_only_when_clock_metadata_and_duration_pass():
         pd.DataFrame([{"token_id": "other"}]),
     )
 
-    assert ready["analysis_ready"] is True
+    assert ready["source_integrity_ready"] is True
+    assert ready["analysis_ready"] is False
     assert missing_metadata["analysis_ready"] is False
 
 
-def _book(observed_ns: int, valid: bool, reason: str) -> dict:
+def test_strict_analyzable_map_requires_both_tokens_asof_metadata_and_coverage():
+    books = pd.DataFrame(
+        [
+            _book(0, True, "ok", asset_id="yes"),
+            _book(10_000_000_000, True, "ok", asset_id="yes"),
+            _book(0, True, "ok", asset_id="no"),
+            _book(10_000_000_000, True, "ok", asset_id="no"),
+        ]
+    )
+    events = pd.DataFrame(
+        [
+            {
+                "asset_id": token,
+                "event_type": "book",
+                "received_monotonic_ns": 0,
+                "clock_boot_id": "boot",
+            }
+            for token in ("yes", "no")
+        ]
+    )
+    games = pd.DataFrame(
+        [
+            {
+                "match_id": "match",
+                "game_number": 1,
+                "received_monotonic_ns": value,
+                "clock_boot_id": "boot",
+            }
+            for value in (1_000_000_000, 6_000_000_000)
+        ]
+    )
+    metadata = pd.DataFrame(
+        [
+            {
+                "token_id": token,
+                "received_monotonic_ns": 0,
+                "clock_boot_id": "boot",
+            }
+            for token in ("yes", "no")
+        ]
+    )
+    settled = pd.DataFrame(
+        [
+            {
+                "match_id": "match",
+                "market_id": "market",
+                "current_game_number": 1,
+                "token_id": token,
+                "opposing_token_id": "no" if token == "yes" else "yes",
+                "received_monotonic_ns": 2_000_000_000,
+                "settled_win": token == "yes",
+                "clock_boot_id": "boot",
+            }
+            for token in ("yes", "no")
+        ]
+    )
+
+    report = build_microstructure_quality_report(
+        books,
+        events,
+        games,
+        metadata,
+        settled,
+        min_collection_hours=0.0001,
+        min_analyzable_maps=1,
+    )
+
+    assert report["analyzable_map_count"] == 1
+    assert report["maps"][0]["paired_valid_coverage"] == 1.0
+    assert report["analysis_ready"] is True
+
+
+def _book(
+    observed_ns: int,
+    valid: bool,
+    reason: str,
+    *,
+    asset_id: str = "token",
+) -> dict:
     return {
-        "asset_id": "token",
+        "asset_id": asset_id,
         "received_monotonic_ns": observed_ns,
         "clock_boot_id": "boot",
         "is_valid": valid,

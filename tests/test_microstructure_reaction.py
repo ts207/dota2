@@ -53,10 +53,12 @@ def test_detect_gc_events_uses_first_local_monotonic_observation():
 
     events = detect_gc_state_events(snapshots, min_networth_jump=1000)
 
-    assert events["event_type"].tolist() == ["kill_for", "networth_jump"]
-    assert events["direction"].tolist() == [1, 1]
-    assert events["magnitude"].tolist() == [1.0, 1300.0]
-    assert events["event_monotonic_ns"].tolist() == [2_000_000_000] * 2
+    assert events["event_type"].tolist() == ["state_bundle"]
+    assert events["direction"].tolist() == [1]
+    assert events["magnitude"].tolist() == [1300.0]
+    assert events["event_monotonic_ns"].tolist() == [2_000_000_000]
+    assert "radiant_kills" in events.iloc[0]["components_json"]
+    assert "radiant_networth_change" in events.iloc[0]["components_json"]
     assert events["event_time_basis"].unique().tolist() == [
         "first_local_gc_detection"
     ]
@@ -67,6 +69,7 @@ def test_reaction_curve_uses_last_known_state_and_invalidations_fail_closed():
         [
             {
                 "event_id": "event",
+                "canonical_event_id": "canonical",
                 "match_id": "m1",
                 "token_id": "yes",
                 "event_type": "kill_for",
@@ -135,6 +138,7 @@ def test_different_monotonic_clock_epoch_cannot_be_joined():
         [
             {
                 "event_id": "event",
+                "canonical_event_id": "canonical",
                 "match_id": "m1",
                 "token_id": "yes",
                 "event_type": "kill_for",

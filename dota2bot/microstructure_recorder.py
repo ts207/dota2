@@ -38,7 +38,11 @@ from .schemas import (
 
 
 CLOB_MARKET_WS_URL = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
-MICROSTRUCTURE_SCHEMA_VERSION = "clob_microstructure_v2"
+MICROSTRUCTURE_SCHEMA_VERSION = "clob_microstructure_v3"
+
+
+class PongTimeoutError(RuntimeError):
+    """Raised when the application-level CLOB heartbeat is no longer live."""
 
 
 async def run_microstructure_logger(
@@ -49,6 +53,7 @@ async def run_microstructure_logger(
     discover_dota: bool = False,
     max_tokens: int | None = None,
     heartbeat_sec: float = 10.0,
+    pong_timeout_sec: float = 25.0,
     rest_reconcile_sec: float = 60.0,
     subscription_refresh_sec: float = 300.0,
     flush_interval_sec: float = 30.0,
@@ -65,6 +70,8 @@ async def run_microstructure_logger(
     """
     if heartbeat_sec <= 0:
         raise ValueError("heartbeat_sec must be positive")
+    if pong_timeout_sec <= heartbeat_sec:
+        raise ValueError("pong_timeout_sec must be greater than heartbeat_sec")
     if rest_reconcile_sec <= 0:
         raise ValueError("rest_reconcile_sec must be positive")
     if subscription_refresh_sec <= 0:
@@ -200,6 +207,7 @@ async def run_microstructure_logger(
                         ws_book_hashes: dict[str, str] = {}
                         last_subscription_refresh = time.monotonic()
                         last_ping = 0.0
+                        outstanding_ping_monotonic: float | None = None
                         last_reconcile = 0.0
                         last_message_ns: int | None = None
                         message_index = 0
@@ -298,14 +306,28 @@ async def run_microstructure_logger(
                                         )
                                     )
                                 last_subscription_refresh = time.monotonic()
-                            if now - last_ping >= heartbeat_sec:
+                            if (
+                                outstanding_ping_monotonic is not None
+                                and now - outstanding_ping_monotonic >= pong_timeout_sec
+                            ):
+                                raise PongTimeoutError(
+                                    "market WebSocket did not answer application heartbeat"
+                                )
+                            if (
+                                outstanding_ping_monotonic is None
+                                and now - last_ping >= heartbeat_sec
+                            ):
                                 await websocket.send("PING")
                                 last_ping = now
+                                outstanding_ping_monotonic = now
+                                ping_time = capture_receive_time()
                                 logs.connections.append(
                                     _connection_row(
                                         connection_id=connection_id,
                                         event_type="ping",
-                                        received_at_ns=time.time_ns(),
+                                        received_at_ns=ping_time.wall_ns,
+                                        received_monotonic_ns=ping_time.monotonic_ns,
+                                        clock_boot_id=ping_time.clock_id,
                                         attempt=attempt,
                                         subscriptions=subscriptions,
                                         last_message_ns=last_message_ns,
@@ -376,11 +398,14 @@ async def run_microstructure_logger(
                                     raw.decode("utf-8") if isinstance(raw, bytes) else raw
                                 )
                                 if heartbeat_frame == "PONG":
+                                    outstanding_ping_monotonic = None
                                     logs.connections.append(
                                         _connection_row(
                                             connection_id=connection_id,
                                             event_type="pong",
                                             received_at_ns=received_at_ns,
+                                            received_monotonic_ns=received.monotonic_ns,
+                                            clock_boot_id=received.clock_id,
                                             attempt=attempt,
                                             subscriptions=subscriptions,
                                             last_message_ns=last_message_ns,
@@ -431,9 +456,14 @@ async def run_microstructure_logger(
                 except Exception as exc:  # noqa: BLE001 - reconnect is the recovery boundary
                     disconnected_at = capture_receive_time()
                     disconnected_at_ns = disconnected_at.wall_ns
+                    invalidation_reason = (
+                        "missing_pong"
+                        if isinstance(exc, PongTimeoutError)
+                        else "connection_gap"
+                    )
                     invalidations = reconstructor.invalidate(
                         asset_ids=[row["token_id"] for row in subscriptions],
-                        reason="connection_gap",
+                        reason=invalidation_reason,
                         connection_id=connection_id,
                         received_at_ns=disconnected_at.wall_ns,
                         received_monotonic_ns=disconnected_at.monotonic_ns,
@@ -772,6 +802,7 @@ def add_microstructure_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--discover-dota", action="store_true")
     parser.add_argument("--max-tokens", type=int, default=None)
     parser.add_argument("--heartbeat-sec", type=float, default=10.0)
+    parser.add_argument("--pong-timeout-sec", type=float, default=25.0)
     parser.add_argument("--rest-reconcile-sec", type=float, default=60.0)
     parser.add_argument("--subscription-refresh-sec", type=float, default=300.0)
     parser.add_argument("--flush-interval-sec", type=float, default=30.0)
@@ -813,6 +844,7 @@ def _normalize_single_event(
     event = {
         **base,
         "event_id": event_id,
+        "message_index": int(base["message_index"]) * 10_000 + event_offset,
         "asset_id": asset_id,
         "book_hash": book_hash,
         "side": _first(payload, "side"),

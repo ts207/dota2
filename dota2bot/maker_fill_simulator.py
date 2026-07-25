@@ -7,6 +7,7 @@ import bisect
 import hashlib
 import json
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -20,7 +21,7 @@ from .execution_costs import (
 )
 
 
-MAKER_FILL_SIMULATOR_VERSION = "maker_queue_fill_v1"
+MAKER_FILL_SIMULATOR_VERSION = "maker_queue_fill_v2"
 SCENARIOS = ("pessimistic", "base", "optimistic")
 DEFAULT_MARKOUT_HORIZONS_MS = (1000, 5000, 30000)
 
@@ -93,6 +94,7 @@ def simulate_maker_order(
     parameters: MarketExecutionParameters,
     optimistic_cancellation_fraction: float = 0.50,
     markout_horizons_ms: Iterable[int] = DEFAULT_MARKOUT_HORIZONS_MS,
+    max_markout_state_age_ms: int = 2000,
 ) -> list[dict[str, Any]]:
     """Run pessimistic, base, and bounded-optimistic queue scenarios.
 
@@ -113,6 +115,8 @@ def simulate_maker_order(
     horizons = tuple(sorted({int(value) for value in markout_horizons_ms}))
     if any(value <= 0 for value in horizons):
         raise ValueError("markout horizons must be positive")
+    if max_markout_state_age_ms <= 0:
+        raise ValueError("max_markout_state_age_ms must be positive")
     books = _asset_clock_rows(
         reconstructed_books,
         asset_id=order.asset_id,
@@ -148,9 +152,9 @@ def simulate_maker_order(
         },
         label="trade events",
     )
-    trades = [
+    trades = _deduplicate_trades([
         row for row in trades if str(row.get("event_type")) == "last_trade_price"
-    ]
+    ])
     arrival_ns = order.submitted_monotonic_ns + order.submit_latency_ms * 1_000_000
     natural_end_ns = order.submitted_monotonic_ns + order.max_rest_ms * 1_000_000
     cancel_ack_ns = (
@@ -169,8 +173,9 @@ def simulate_maker_order(
         arrival_ns=arrival_ns,
     )
     if rejection is not None:
-        return [
-            _result_base(
+        rejected_results = []
+        for scenario in SCENARIOS:
+            result = _result_base(
                 order,
                 parameters,
                 scenario=scenario,
@@ -179,8 +184,12 @@ def simulate_maker_order(
                 status="rejected",
                 termination_reason=rejection,
             )
-            for scenario in SCENARIOS
-        ]
+            for horizon_ms in horizons:
+                result[f"markout_{horizon_ms}ms"] = None
+                result[f"liquidation_markout_{horizon_ms}ms"] = None
+                result[f"markout_state_age_ms_{horizon_ms}ms"] = None
+            rejected_results.append(result)
+        return rejected_results
 
     assert arrival_state is not None
     segment_id = str(arrival_state["segment_id"])
@@ -205,6 +214,7 @@ def simulate_maker_order(
             end_ns=end_ns,
             optimistic_cancellation_fraction=optimistic_cancellation_fraction,
             markout_horizons_ms=horizons,
+            max_markout_state_age_ms=max_markout_state_age_ms,
         )
         for scenario in SCENARIOS
     ]
@@ -234,27 +244,40 @@ def simulate_maker_orders(
             "condition_id",
             "minimum_tick_size",
             "minimum_order_size",
+            "received_monotonic_ns",
+            "clock_boot_id",
         },
         "market metadata",
     )
     metadata = market_metadata.copy()
-    if "received_at_ns" in metadata.columns:
-        metadata["received_at_ns"] = pd.to_numeric(
-            metadata["received_at_ns"], errors="coerce"
-        )
-        metadata = metadata.sort_values("received_at_ns", kind="stable")
-    latest = {
-        str(row["token_id"]): row
-        for row in metadata.drop_duplicates("token_id", keep="last").to_dict(
-            orient="records"
-        )
-    }
+    metadata["received_monotonic_ns"] = pd.to_numeric(
+        metadata["received_monotonic_ns"], errors="coerce"
+    )
+    metadata = metadata[
+        metadata["received_monotonic_ns"].notna()
+        & metadata["clock_boot_id"].notna()
+    ].copy()
     results: list[dict[str, Any]] = []
     for row in orders.to_dict(orient="records"):
         asset_id = str(row["asset_id"])
-        info = latest.get(asset_id)
-        if info is None:
-            raise ValueError(f"no market metadata for maker order token {asset_id}")
+        order_clock = str(row["clock_boot_id"])
+        submitted_ns = int(row["submitted_monotonic_ns"])
+        as_of = metadata[
+            metadata["token_id"].astype(str).eq(asset_id)
+            & metadata["clock_boot_id"].astype(str).eq(order_clock)
+            & (metadata["received_monotonic_ns"] <= submitted_ns)
+        ].sort_values(
+            ["received_monotonic_ns", "metadata_event_id"]
+            if "metadata_event_id" in metadata.columns
+            else ["received_monotonic_ns"],
+            kind="stable",
+        )
+        if as_of.empty:
+            raise ValueError(
+                "no as-of market metadata for maker order "
+                f"token={asset_id} boot={order_clock} submitted={submitted_ns}"
+            )
+        info = as_of.iloc[-1].to_dict()
         parameters = MarketExecutionParameters.from_market_info(info)
         order = MakerOrder(
             asset_id=asset_id,
@@ -273,15 +296,41 @@ def simulate_maker_orders(
                 str(row["order_id"]) if row.get("order_id") not in (None, "") else None
             ),
         )
-        results.extend(
-            simulate_maker_order(
+        simulated = simulate_maker_order(
                 order,
                 reconstructed_books,
                 trade_events,
                 parameters=parameters,
                 optimistic_cancellation_fraction=optimistic_cancellation_fraction,
             )
-        )
+        passthrough = {
+            key: row.get(key)
+            for key in (
+                "strategy_name",
+                "maker_contract_hash",
+                "fair_model_hash",
+                "settlement_equivalence_id",
+                "settlement_rule_hash",
+                "match_id",
+                "current_game_number",
+                "league_id",
+                "series_id",
+                "tournament_day",
+                "fair_prob",
+                "fair_prob_se",
+                "fair_prob_lower",
+                "conservative_edge",
+                "settled_win",
+            )
+            if key in row
+        }
+        for result in simulated:
+            result.update(passthrough)
+            result["metadata_event_id"] = info.get("metadata_event_id")
+            result["metadata_received_monotonic_ns"] = int(
+                info["received_monotonic_ns"]
+            )
+        results.extend(simulated)
     return pd.DataFrame(results)
 
 
@@ -381,6 +430,7 @@ def _simulate_scenario(
     end_ns: int,
     optimistic_cancellation_fraction: float,
     markout_horizons_ms: tuple[int, ...],
+    max_markout_state_age_ms: int,
 ) -> dict[str, Any]:
     queue_remaining = queue_ahead
     order_remaining = order.size
@@ -493,13 +543,17 @@ def _simulate_scenario(
         }
     )
     for horizon_ms in markout_horizons_ms:
-        result[f"markout_{horizon_ms}ms"] = _markout(
+        markout = _markout(
             order,
             all_books,
             fill_reference_ns=fill_reference_ns,
             horizon_ms=horizon_ms,
             segment_id=segment_id,
+            max_state_age_ms=max_markout_state_age_ms,
         )
+        result[f"markout_{horizon_ms}ms"] = markout["mid"]
+        result[f"liquidation_markout_{horizon_ms}ms"] = markout["liquidation"]
+        result[f"markout_state_age_ms_{horizon_ms}ms"] = markout["state_age_ms"]
     return result
 
 
@@ -603,7 +657,15 @@ def _timeline(
         for row in trades
         if start_ns < int(row["received_monotonic_ns"]) <= end_ns
     )
-    return sorted(items, key=lambda item: (item[0], 0 if item[1] == "book" else 1))
+    return sorted(
+        items,
+        key=lambda item: (
+            item[0],
+            _sequence_index(item[2], item[1]),
+            0 if item[1] == "book" else 1,
+            str(item[2].get("source_event_id") or item[2].get("event_id") or ""),
+        ),
+    )
 
 
 def _eligible_trade(order: MakerOrder, trade: dict[str, Any]) -> bool:
@@ -614,9 +676,13 @@ def _eligible_trade(order: MakerOrder, trade: dict[str, Any]) -> bool:
     # names the aggressor or resting order. Price is sufficient: a trade at or
     # through our hypothetical bid consumed bid liquidity, while a trade at or
     # through our ask consumed ask liquidity.
+    trade_price = _decimal_or_none(price)
+    order_price = _decimal_or_none(order.price)
+    if trade_price is None or order_price is None:
+        return False
     if order.side == "BUY":
-        return price <= order.price + 1e-9
-    return price >= order.price - 1e-9
+        return trade_price <= order_price
+    return trade_price >= order_price
 
 
 def _depth_at_price(state: dict[str, Any], side: str, price: float) -> float:
@@ -631,7 +697,7 @@ def _depth_at_price(state: dict[str, Any], side: str, price: float) -> float:
         if (
             level_price is not None
             and level_size is not None
-            and abs(level_price - price) <= 1e-9
+            and _decimal_or_none(level_price) == _decimal_or_none(price)
         ):
             return max(level_size, 0.0)
     return 0.0
@@ -644,9 +710,11 @@ def _markout(
     fill_reference_ns: int | None,
     horizon_ms: int,
     segment_id: str,
-) -> float | None:
+    max_state_age_ms: int,
+) -> dict[str, float | None]:
+    empty = {"mid": None, "liquidation": None, "state_age_ms": None}
     if fill_reference_ns is None:
-        return None
+        return empty
     target_ns = fill_reference_ns + horizon_ms * 1_000_000
     state = _state_at_or_before(books, target_ns)
     if (
@@ -654,13 +722,24 @@ def _markout(
         or not _bool_or_none(state.get("is_valid"))
         or str(state.get("segment_id") or "") != segment_id
     ):
-        return None
+        return empty
+    state_age_ms = (
+        target_ns - int(state["received_monotonic_ns"])
+    ) / 1_000_000.0
+    if state_age_ms < 0 or state_age_ms > max_state_age_ms:
+        return empty
     bid = _float_or_none(state.get("best_bid"))
     ask = _float_or_none(state.get("best_ask"))
     if bid is None or ask is None:
-        return None
+        return empty
     mid = (bid + ask) / 2.0
-    return mid - order.price if order.side == "BUY" else order.price - mid
+    return {
+        "mid": mid - order.price if order.side == "BUY" else order.price - mid,
+        "liquidation": (
+            bid - order.price if order.side == "BUY" else order.price - ask
+        ),
+        "state_age_ms": state_age_ms,
+    }
 
 
 def _state_at_or_before(
@@ -689,7 +768,54 @@ def _asset_clock_rows(
     ].copy()
     selected[time_col] = pd.to_numeric(selected[time_col], errors="coerce")
     selected = selected[selected[time_col].notna()]
-    return selected.sort_values(time_col, kind="stable").to_dict(orient="records")
+    sort_columns = [time_col]
+    for candidate in ("source_message_index", "message_index", "event_id"):
+        if candidate in selected.columns:
+            sort_columns.append(candidate)
+    return selected.sort_values(sort_columns, kind="stable").to_dict(orient="records")
+
+
+def _deduplicate_trades(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    deduplicated: list[dict[str, Any]] = []
+    for trade in trades:
+        transaction_hash = trade.get("transaction_hash")
+        event_id = trade.get("event_id")
+        if transaction_hash not in (None, ""):
+            identity = f"transaction:{transaction_hash}"
+        elif event_id not in (None, ""):
+            identity = f"event:{event_id}"
+        else:
+            identity = "fallback:" + "|".join(
+                str(trade.get(column) or "")
+                for column in (
+                    "asset_id",
+                    "clock_boot_id",
+                    "received_monotonic_ns",
+                    "price",
+                    "size",
+                    "side",
+                )
+            )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        deduplicated.append(trade)
+    return deduplicated
+
+
+def _sequence_index(row: dict[str, Any], kind: str) -> int:
+    key = "source_message_index" if kind == "book" else "message_index"
+    parsed = _int_or_none(row.get(key))
+    return parsed if parsed is not None else 2**63 - 1
+
+
+def _decimal_or_none(value: Any) -> Decimal | None:
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
 
 
 def _read_frame(path: Path) -> pd.DataFrame:

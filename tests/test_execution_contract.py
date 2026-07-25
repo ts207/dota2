@@ -96,8 +96,8 @@ def test_feature_implementation_mutation_changes_contract(tmp_path: Path):
     artifact = _artifact(tmp_path)
     fake_root = tmp_path / "repo"
     shutil.copytree(Path("validation"), fake_root / "validation")
+    shutil.copytree(Path("dota2bot"), fake_root / "dota2bot")
     feature_file = fake_root / "dota2bot" / "side_features.py"
-    feature_file.parent.mkdir(parents=True)
     feature_file.write_text("FEATURE_VERSION = 1\n", encoding="utf-8")
     attach_execution_contract(artifact_dir=artifact, repository_root=fake_root)
     validate_execution_contract(artifact_dir=artifact, repository_root=fake_root)
