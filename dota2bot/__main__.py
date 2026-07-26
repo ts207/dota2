@@ -21,6 +21,14 @@ from .backtest_exits import (
 )
 from .calibration_report import add_paper_calibration_args, run_paper_calibration_report
 from .datasets import extract_datasets
+from .dataset_certification import (
+    add_dataset_audit_args,
+    add_dataset_certification_args,
+    add_dataset_verification_args,
+    audit_embedded_archives,
+    build_certified_archive,
+    verify_certified_archive,
+)
 from .decision_reports import (
     add_paper_validation_report_args,
     add_report_decision_args,
@@ -87,6 +95,7 @@ from .exposure_report import add_exposure_report_args, run_exposure_report
 from .position_report import add_position_report_args, run_position_report
 from .paper_sizing_report import add_sizing_report_args, run_sizing_report
 from .statistical_report import add_statistical_report_args, run_statistical_report
+from .reversal_research_report import run_reversal_report
 from .replay_bot import run_replay
 from .runtime_supervisor import add_runtime_args, format_runtime_result, run_runtime_command
 from .settle_live import add_settle_args, run_settle_live, run_settle_live_loop
@@ -114,7 +123,25 @@ def main() -> None:
 
     sub.add_parser("extract", help="extract local dataset zips into datasets/")
 
-    replay = sub.add_parser("replay", help="replay clean executable dataset and log rows")
+    dataset_audit = sub.add_parser(
+        "dataset-audit",
+        help="fail-closed audit of the embedded historical dataset sources",
+    )
+    add_dataset_audit_args(dataset_audit)
+
+    dataset_certification = sub.add_parser(
+        "certify-datasets",
+        help="build canonical pattern and certified historical taker data",
+    )
+    add_dataset_certification_args(dataset_certification)
+
+    dataset_verification = sub.add_parser(
+        "verify-certified-data",
+        help="verify a certified dataset archive and its causal invariants",
+    )
+    add_dataset_verification_args(dataset_verification)
+
+    replay = sub.add_parser("replay", help="replay certified historical taker rows")
     replay.add_argument("--limit", type=int, default=None)
     replay.add_argument("--logs-root", default="logs")
 
@@ -204,7 +231,6 @@ def main() -> None:
     add_sizing_report_args(sizing_report)
 
     statistical_report = sub.add_parser("statistical-report", help="advanced statistical metrics with bootstrapping")
-    from dota2bot.statistical_report import add_statistical_report_args, run_statistical_report
     add_statistical_report_args(statistical_report)
 
     reversal_report = sub.add_parser("reversal-research-report", help="research-only price reversal analysis")
@@ -226,6 +252,33 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "extract":
         print(json.dumps(extract_datasets(), indent=2, sort_keys=True))
+    elif args.command == "dataset-audit":
+        result = audit_embedded_archives(args.root)
+        rendered = json.dumps(result, indent=2, sort_keys=True, default=str)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        if not result["source_passed"] and not args.no_fail:
+            raise SystemExit(1)
+    elif args.command == "certify-datasets":
+        print(
+            json.dumps(
+                build_certified_archive(
+                    root=args.root,
+                    output_path=args.output,
+                    live_output_path=args.live_output,
+                ),
+                indent=2,
+                sort_keys=True,
+                default=str,
+            )
+        )
+    elif args.command == "verify-certified-data":
+        result = verify_certified_archive(args.archive)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        if not result["passed"]:
+            raise SystemExit(1)
     elif args.command == "replay":
         result = run_replay(limit=args.limit, logs_root=Path(args.logs_root))
         print(json.dumps(result, indent=2, sort_keys=True))
@@ -537,8 +590,6 @@ def main() -> None:
             strategy_name=args.strategy_name,
         )
     elif args.command == "paper-sizing-report":
-        from dota2bot.paper_sizing_report import run_sizing_report
-
         run_sizing_report(
             logs_root=Path(args.logs_root),
             input_name=args.input_name,
@@ -551,7 +602,6 @@ def main() -> None:
             strategy_name=args.strategy_name,
         )
     elif args.command == "statistical-report":
-        from dota2bot.statistical_report import run_statistical_report
         run_statistical_report(
             logs_root=Path(args.logs_root),
             input_name=args.input_name,
@@ -563,8 +613,6 @@ def main() -> None:
             strategy_name=args.strategy_name,
         )
     elif args.command == "reversal-research-report":
-        from dota2bot.reversal_research_report import run_reversal_report
-        
         run_reversal_report(
             logs_root=Path(args.logs_root),
             format_type=args.format,

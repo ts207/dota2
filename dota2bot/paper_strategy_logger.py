@@ -10,7 +10,7 @@ import argparse
 import json
 import pickle
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from dataclasses import field
 from hashlib import sha1, sha256
 from pathlib import Path
@@ -37,7 +37,9 @@ from .strategy_contract import (
 from .transition_features import add_transition_features
 
 
-EXECUTABLE_BACKTEST_PATH = Path("datasets/clean_executable_backtest_dataset/clean_backtest_side_snapshots.parquet")
+EXECUTABLE_BACKTEST_PATH = Path(
+    "datasets/certified_research_dataset_v1/certified_historical_taker_snapshots.parquet"
+)
 MODEL_VERSION = ACTIVE_MARKET_ANCHOR_MODEL_VERSION
 DEFAULT_MODEL_ARTIFACT_DIR = Path("models/market_anchor") / MODEL_VERSION
 MODEL_BUNDLE_FILENAME = "model_bundle.pkl"

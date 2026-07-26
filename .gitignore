@@ -4,7 +4,16 @@ __pycache__/
 *.pyc
 logs/
 datasets/
+scratch/
+artifacts/
 *.tmp
+
+# Reproducible research outputs belong outside the source tree. The frozen
+# validation JSON/Markdown under validation/ remains version controlled.
+/*.csv
+/*.txt
+/*_report.md
+/market_anchor_model_predictions*.zip
 
 # Scratch login helpers: these hold Steam credentials in plaintext.
 node_modules/

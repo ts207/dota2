@@ -2,7 +2,6 @@ import hashlib
 from typing import Any
 
 import pandas as pd
-import pytest
 
 from dota2bot.exposure_manager import ExposureManager, DEFAULT_LIMITS
 from dota2bot.strategy_contract import EXECUTION_MODE_FORWARD_VALIDATION, PAPER_DECISION_SPECS
@@ -152,7 +151,7 @@ def test_load_state_append():
 
 
 def test_portfolio_opposite_side_blocking():
-    from dota2bot.exposure_manager import ExposureManager, ExposureLimit
+    from dota2bot.exposure_manager import ExposureLimit
     limits = {
         "primary": ExposureLimit("primary", max_entries_per_map=1, block_opposite_side_portfolio=True),
         "gettoplive_candidate": ExposureLimit("gettoplive_candidate", max_entries_per_map=1, block_opposite_side_portfolio=True)
@@ -187,7 +186,7 @@ def test_portfolio_opposite_side_blocking():
 
 
 def test_benchmark_contamination_portfolio_blocking():
-    from dota2bot.exposure_manager import ExposureManager, ExposureLimit
+    from dota2bot.exposure_manager import ExposureLimit
     limits = {
         "primary": ExposureLimit("primary", max_entries_per_map=1, block_opposite_side_portfolio=True),
         "gettoplive_candidate": ExposureLimit("gettoplive_candidate", max_entries_per_map=1, block_opposite_side_portfolio=True),

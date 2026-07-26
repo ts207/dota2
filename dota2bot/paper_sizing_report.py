@@ -2,7 +2,7 @@ import argparse
 import json
 from pathlib import Path
 from typing import Any
-from collections import defaultdict
+
 import pandas as pd
 import numpy as np
 
@@ -209,7 +209,6 @@ def run_sizing_report(
         print(f"\nSource: {source} (bankroll=${bankroll}, max_shares={max_shares}, map_cap=${max_map_notional})")
     
     print("\n## Main Summary\n")
-    main_cols = ["sizing", "positions", "settled", "win", "avg ask", "avg model edge (primary)", "avg kill mom (gettoplive)", "avg source age (s)", "avg shares", "total stake", "pnl 2c", "ROI", "max DD", "worst position"]
     main_rows = []
     for r in results:
         main_rows.append({

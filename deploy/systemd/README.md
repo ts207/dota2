@@ -4,10 +4,10 @@ These reviewable unit templates are rendered into `~/.config/systemd/user/`.
 The installer validates the checkout, Python executable, and credentials file
 before replacing the portable placeholders.
 
-They were untracked once, and drifted: `dota2-paper.service` passed
-`--eligibility-mode`, a flag `paper-log` has never accepted, and restarted 231
-times without ever running. Every unit here sets `StartLimitBurst=5` so a unit
-that cannot start lands in `failed` instead of hammering silently.
+Only collection, settlement, compaction, and health-watchdog units are shipped.
+The obsolete paper-position-exit chain for the failed kill-momentum family was
+removed. Every long-running unit sets `StartLimitBurst=5` so a unit that cannot
+start lands in `failed` instead of hammering silently.
 
 ## Install
 
@@ -33,10 +33,9 @@ dota2-gc  ->  dota2-live  ->  dota2-settle
 network   ->  dota2-microstructure
 ```
 
-The repository is currently `RESEARCH_ONLY`. Do not enable `dota2-paper`,
-`dota2-settle-decisions`, `dota2-positions`, or `dota2-exits` until a new
-family clears the preregistered historical gates and the frozen contract is
-explicitly switched to forward validation.
+The repository is currently `RESEARCH_ONLY`. No strategy execution units are
+present. A new family must clear historical and forward gates before any
+execution service is designed or added.
 
 ## Checking health
 

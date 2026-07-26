@@ -508,8 +508,8 @@ above found:
   `research/sweep_favorite_hold_params.py` and
   `research/compare_all_strategy_specs.py`.
 - `goal.md`'s transition-feature research program (now superseded by this
-  document and removed as stale) was already completed in
-  `market_residual_gettoplive_analysis.py` / `market_residual_gettoplive_report.md`:
+  document and removed as stale) was already completed by the reproducible
+  `market_residual_gettoplive_analysis.py`:
   24 model variants tested with walk-forward folds, lockbox holdout, and
   concentration/artifact gates. Every one is `research_only`, `artifact_risk`,
   or `reject`. None reached `candidate`.

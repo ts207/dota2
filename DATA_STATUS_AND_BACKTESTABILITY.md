@@ -1,5 +1,17 @@
 # Data Status, Quality, And Backtestability
 
+> **ARCHIVAL BASELINE.** This July 10 snapshot predates the failed-family
+> decision and does not describe current authorization. Current status is
+> `RESEARCH_ONLY`; use `validation/strategy_family_registry_v1.json` and
+> `NEXT_STEPS.md` for active state.
+
+> **JULY 26 CERTIFICATION UPDATE.** The original clean/pattern captures are now
+> immutable inputs, not direct analysis tables. Use
+> `certified_research_dataset_v1.zip`: it contains 1,904 certified historical
+> taker rows across 70 matches and 38,231 canonical pattern rows across 292
+> matches, plus complete rejection ledgers and content hashes. This does not
+> change maker readiness; retained maker-grade map count remains zero.
+
 Date: 2026-07-10
 
 ## Executive Status

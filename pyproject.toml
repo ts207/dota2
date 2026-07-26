@@ -20,6 +20,6 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-# The initial CI gate catches syntax/name errors without imposing a repository-
-# wide style rewrite on historical research files.
-select = ["E9", "F63", "F7", "F82"]
+# Keep the maintained package free of broken names, unused imports, and dead
+# local assignments without imposing a style rewrite on historical research.
+select = ["E9", "F63", "F7", "F82", "F401", "F841"]

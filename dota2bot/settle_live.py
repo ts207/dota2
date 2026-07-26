@@ -13,7 +13,6 @@ import duckdb
 import pandas as pd
 
 from .live_logger import (
-    MAP_EQUIVALENT_SCOPES,
     MAP_WINNER_EXPLICIT,
     SERIES_DECIDER_EQUIVALENT,
     UNKNOWN_SCOPE,

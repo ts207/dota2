@@ -1,7 +1,7 @@
 import argparse
 import json
 from pathlib import Path
-from typing import Any, Dict
+
 import pandas as pd
 import numpy as np
 
@@ -89,7 +89,6 @@ def run_statistical_report_for_sizing(
     
     for strat, sub in settled.groupby("strategy_name"):
         wins = sub["win"].sum()
-        losses = (~sub["win"]).sum()
         sub = sub.sort_values("entry_received_at_ns")
         pnl = sub["sim_pnl_2c"]
         stake = sub["sim_stake"].sum()

@@ -1,19 +1,35 @@
-# Dota2 Clean Bot
+# Dota2 Research Bot
 
-Small logging-first Dota/Polymarket bot workspace.
+Logging-first Dota/Polymarket microstructure research workspace.
 
 Current execution mode: **RESEARCH_ONLY**. The prior GetTopLive
 kill-momentum family is registered as failed, there are zero confirmatory
 strategies, new validation freezes are blocked, and runtime startup launches
 data-collection processes only.
 
-The core rule for this project: live/replay data must log in the same shape as
-the clean executable backtest dataset:
+The core rule for this project: live/replay data must preserve the executable
+side-snapshot contract represented by:
 
-`clean_backtest_side_snapshots.parquet`
+`certified_historical_taker_snapshots.parquet`
 
 That means every side/snapshot row has mapped market identity, game state,
 nearest executable book, and settlement fields when known.
+
+## Maintained surfaces
+
+- `dota2bot/`: collection, replay, causal book reconstruction, maker research,
+  and fail-closed paper infrastructure.
+- `research/`: reproducible historical data acquisition and the frozen
+  kill-momentum assessment.
+- `validation/`: content-addressed family verdicts, research contracts, and
+  promotion results.
+- `deploy/systemd/`: collection-only service templates.
+- `tests/`: the maintained regression suite.
+
+Generated predictions, trade ledgers, scratch experiments, credentials, and
+runtime logs are intentionally excluded from Git. Historical conclusions that
+still affect authorization are preserved as frozen JSON/Markdown under
+`validation/`.
 
 ## Setup
 
@@ -36,8 +52,7 @@ Dependency profiles:
 
 - `requirements-core.txt`: replay, paper validation, reports, and HTTP logger;
 - `requirements-dev.txt`: maintained tests and critical-error lint;
-- `requirements-live.txt`: ValvePython Game Coordinator daemon;
-- `requirements-research.txt`: optional exploratory/model libraries.
+- `requirements-live.txt`: ValvePython Game Coordinator daemon.
 
 ## Live authentication
 
@@ -67,8 +82,30 @@ This extracts:
 
 - `clean_executable_backtest_dataset_20260623.zip`
 - `pattern_discovery_dataset_20260623.zip`
+- `certified_research_dataset_v1.zip`
+- `live_settled_top_of_book_20260721.zip`
 
 into `datasets/`.
+
+The first two archives are immutable source captures. New historical analyses
+should use the certified archive:
+
+```bash
+# Expected to exit non-zero because the source captures contain known defects.
+.venv/bin/python -m dota2bot dataset-audit --root .
+
+# Deterministically rebuild both derived archives and their manifests.
+.venv/bin/python -m dota2bot certify-datasets --root .
+
+# Verify member hashes, grain, timestamps, and clock segmentation.
+.venv/bin/python -m dota2bot verify-certified-data \
+  --archive certified_research_dataset_v1.zip
+```
+
+Every rejected historical taker row is retained in
+`historical_taker_rejects.parquet` with explicit reasons. The source audit
+fails closed on duplicate grain, clock regression, ambiguous contract
+mapping, future books, and conflicting settlement.
 
 ## Replay Smoke Run
 
@@ -164,7 +201,15 @@ placement.
 
 ## Data Tiers
 
-- Clean executable dataset: use for ROI/backtest claims.
-- Pattern discovery dataset: use for finding state/outcome patterns.
-- Any strategy found on pattern data must be validated on the clean executable
-  dataset before it is treated as tradable.
+- Certified historical taker dataset: conservative top-of-book diagnostics
+  only; not confirmatory evidence.
+- Canonical pattern dataset: state/outcome hypothesis discovery only.
+- Original clean and pattern archives: immutable lineage inputs, not direct
+  analysis tables.
+- Legacy live top-of-book archive: REST diagnostics only.
+- Maker validation: requires newly collected full-depth books, trades,
+  metadata, connection telemetry, and boot-scoped monotonic clocks.
+
+No embedded dataset supports maker fills, subsecond latency claims, or strategy
+promotion. New maker evidence must come from the full-depth collection path
+and its strict `analyzable_map_count` qualification gate.

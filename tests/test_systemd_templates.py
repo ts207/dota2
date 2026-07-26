@@ -11,6 +11,16 @@ from scripts.install_systemd_units import render_units
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+COLLECTION_UNIT_NAMES = {
+    "dota2-compact.service",
+    "dota2-compact.timer",
+    "dota2-gc-watchdog.service",
+    "dota2-gc-watchdog.timer",
+    "dota2-gc.service",
+    "dota2-live.service",
+    "dota2-microstructure.service",
+    "dota2-settle.service",
+}
 
 
 def test_systemd_units_render_without_host_specific_paths(tmp_path: Path):
@@ -25,7 +35,7 @@ def test_systemd_units_render_without_host_specific_paths(tmp_path: Path):
         output_dir=output,
     )
 
-    assert rendered
+    assert {path.name for path in rendered} == COLLECTION_UNIT_NAMES
     assert {path.suffix for path in rendered} == {".service", ".timer"}
     for path in rendered:
         text = path.read_text(encoding="utf-8")

@@ -515,7 +515,6 @@ def run_market_anchor_walk_forward(
     """
     split = split_development_lockbox(frame)
     development = frame[frame["match_id"].astype(str).isin(split.development_matches)].copy()
-    lockbox = frame[frame["match_id"].astype(str).isin(split.lockbox_matches)].copy()
     folds = make_folds(development)
     predictions: list[pd.DataFrame] = []
     trades: list[pd.DataFrame] = []
@@ -838,7 +837,6 @@ def candidate_board_table(model_metrics: pd.DataFrame, trades: pd.DataFrame) -> 
         default="reject",
     )
     # Artifact risk: flag base models that fail when their with_bucket twin passes
-    base_names = board.loc[~board["with_bucket"], "model_name"].tolist()
     bucket_passing = set(
         board.loc[board["with_bucket"] & (board["pnl_1c"] > 0), "model_name"]
         .str.replace("__with_bucket", "", regex=False)
@@ -2063,12 +2061,12 @@ def build_report(
         "It does NOT split strategy PnL into separate buckets.",
         "",
         markdown_table(
-            provenance_diagnostic_table(trades),
+            provenance_diag,
             [c for c in [
                 "stage", "model_name",
                 "unified_trades", "unified_matches", "canonical_exposures",
                 "unified_win_rate", "unified_pnl", "unified_pnl_slip_1c", "unified_pnl_slip_2c",
-            ] if c in provenance_diagnostic_table(trades).columns] if not provenance_diagnostic_table(trades).empty else
+            ] if c in provenance_diag.columns] if not provenance_diag.empty else
             ["stage", "model_name"],
             max_rows=40,
         ),

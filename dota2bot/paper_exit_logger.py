@@ -17,11 +17,7 @@ from .paper_strategy_logger import prepare_paper_feature_frame
 from .paper_strategy_logger import DEFAULT_MODEL_ARTIFACT_DIR
 from .schemas import EXIT_DECISION_COLUMNS
 from .table_lock import table_lock
-from .strategy_contract import (
-    ACTIVE_MARKET_ANCHOR_MODEL_NAMES,
-    ACTIVE_PAPER_DECISIONS_NAME,
-    ACTIVE_SETTLED_PAPER_DECISIONS_NAME,
-)
+from .strategy_contract import ACTIVE_MARKET_ANCHOR_MODEL_NAMES
 
 
 DEFAULT_INPUT_NAME = "paper_positions"

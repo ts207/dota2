@@ -138,7 +138,7 @@ def _summarize_threshold(scored: pd.DataFrame, threshold: float) -> dict[str, An
 def add_backtest_active_strategy_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--executable-path", default=str(EXECUTABLE_BACKTEST_PATH))
     parser.add_argument("--live-settled-path", default=str(DEFAULT_LIVE_SETTLED_PATH))
-    parser.add_argument("--no-live", action="store_true", help="use only the clean executable dataset")
+    parser.add_argument("--no-live", action="store_true", help="use only the certified historical taker dataset")
     parser.add_argument("--thresholds", default=None, help="comma-separated thresholds to test, for example 0.08,0.10,0.12,0.15")
     parser.add_argument("--format", choices=["text", "json"], default="text")
 

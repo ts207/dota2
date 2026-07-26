@@ -74,7 +74,7 @@ ACTIVE_MARKET_ANCHOR_SPECS = (
 
 
 MOMENTUM_SHADOW_MARKET_ANCHOR_SPECS = (
-    # The one candidate from market_residual_gettoplive_report.md's ablation
+    # The one candidate from the historical market-residual ablation
     # board that is positive in every walk-forward fold (5/5) and on the
     # lockbox holdout, failing promotion only on Wilson-CI width at n=24 --
     # not on consistency or match concentration like every other ablation.

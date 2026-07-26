@@ -1,4 +1,4 @@
-"""Replay runner that logs with the clean executable data contract."""
+"""Replay runner that logs certified rows with the executable data contract."""
 
 from __future__ import annotations
 
@@ -6,14 +6,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from .datasets import load_clean_side_snapshots
+from .datasets import load_certified_taker_snapshots
 from .logging_store import BotLogs
 from .schemas import SIDE_SNAPSHOT_COLUMNS
 from .strategies import LeaderMidgameProbe, decision_id
 
 
 def run_replay(limit: int | None = None, logs_root: Path = Path("logs")) -> dict[str, int]:
-    df = load_clean_side_snapshots()
+    df = load_certified_taker_snapshots()
     if limit:
         df = df.head(limit)
 

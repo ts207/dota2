@@ -9,7 +9,7 @@ import pandas as pd
 from .exposure_manager import ExposureManager
 from .logging_store import ParquetAppendLog
 from .paper_strategy_logger import _read_parquet_dir
-from .strategy_contract import ACTIVE_PAPER_DECISIONS_NAME, ACTIVE_SETTLED_PAPER_DECISIONS_NAME
+from .strategy_contract import ACTIVE_SETTLED_PAPER_DECISIONS_NAME
 
 POSITION_COLUMNS = [
     "position_id",

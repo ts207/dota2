@@ -36,6 +36,12 @@ is enabled.
     cannot promote.
 13. Equivalent contracts are routed only with matching settlement-rule hashes.
     Complement locks remain observer-only and include an atomicity buffer.
+14. Historical data now has a deterministic fail-closed audit and certified
+    rebuild. The build coalesces complementary state rows, segments every game
+    clock regression, emits row-level rejection reasons, and content-hashes
+    every output.
+15. The legacy mixed `testable_data.zip` was replaced by a manifested live
+    REST/top-of-book archive with no duplicated historical member.
 
 ## Current authorization
 
@@ -45,6 +51,9 @@ is enabled.
 - Maker candidate: frozen research definition, not validated
 - Maker promotion evidence: none
 - Maker rebates: excluded from all promotion P&L
+- Certified historical taker data: 1,904 rows / 70 matches, research-only
+- Canonical pattern data: 38,231 rows / 292 matches, hypothesis-only
+- Maker-grade retained maps: zero
 
 ## Execution plan
 
@@ -127,12 +136,14 @@ do not enable general live trading.
 
 ## Immediate execution order
 
-1. Deploy the collection-only stack on the persistent Linux host.
-2. Collect at least 24 single-boot hours and 100 strictly analyzable maps.
-3. Run `microstructure-quality-report`; stop if `analysis_ready` is false.
-4. Freeze a development-only calibrated fair-value model with uncertainty.
-5. Generate `stable-state-maker-candidates`.
-6. Run `maker-fill-report` and persist all three scenarios.
-7. Run `maker-promotion-report`; only pessimistic and base can pass.
-8. If historical gates pass, freeze a separate forward epoch. Keep live orders
+1. Treat `certified_research_dataset_v1.zip` as the only historical analysis
+   input; do not read the original source tables directly.
+2. Deploy the collection-only stack on the persistent Linux host.
+3. Collect at least 24 single-boot hours and 100 strictly analyzable maps.
+4. Run `microstructure-quality-report`; stop if `analysis_ready` is false.
+5. Freeze a development-only calibrated fair-value model with uncertainty.
+6. Generate `stable-state-maker-candidates`.
+7. Run `maker-fill-report` and persist all three scenarios.
+8. Run `maker-promotion-report`; only pessimistic and base can pass.
+9. If historical gates pass, freeze a separate forward epoch. Keep live orders
    disabled until that epoch also passes.
