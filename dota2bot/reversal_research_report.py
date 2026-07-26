@@ -151,7 +151,6 @@ def run_reversal_report(logs_root: Path, format_type: str = "markdown"):
         sorted_pnl = c_df.sort_values("received_at_ns")["pnl_2c"]
         cum_pnl = sorted_pnl.cumsum()
         max_dd = (cum_pnl.cummax() - cum_pnl).max() if len(cum_pnl) > 0 else 0
-        worst = sorted_pnl.min() if len(sorted_pnl) > 0 else 0
         
         # Top map removal
         map_pnls = c_df.groupby("canonical_exposure_id")["pnl_2c"].sum()

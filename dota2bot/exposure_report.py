@@ -51,8 +51,10 @@ def run_exposure_report(*, logs_root: Path = Path("logs"), input_name: str = ACT
     
     allowed = positions[positions["blocked_reason"].isna()]
     blocked = positions[~positions["blocked_reason"].isna()]
+    real_allowed = _real_positions(allowed)
     
-    print(f"- allowed positions: {len(allowed)}")
+    print(f"- allowed real-risk positions: {len(real_allowed)}")
+    print(f"- allowed virtual shadow positions: {len(allowed) - len(real_allowed)}")
     print(f"- blocked repeated signals: {len(blocked)}")
     
     if not blocked.empty:
@@ -79,6 +81,7 @@ def run_exposure_report(*, logs_root: Path = Path("logs"), input_name: str = ACT
         mgr = ExposureManager(limits=mod_limits)
         pos = mgr.process_decisions(signals)
         pos_allowed = pos[pos["blocked_reason"].isna()]
+        pos_allowed = _real_positions(pos_allowed)
         
         settled = pos_allowed[pos_allowed["settled_win"].notna()]
         pnl = settled["position_pnl_2c"].sum() if not settled.empty else 0.0
@@ -99,6 +102,7 @@ def run_exposure_report(*, logs_root: Path = Path("logs"), input_name: str = ACT
     mgr_mg = ExposureManager(limits={k: replace(v, max_entries_per_map=9999, max_total_shares_per_map=9999.0, max_total_notional_per_map=99999.0, min_seconds_between_entries=0) for k, v in DEFAULT_LIMITS.items()})
     pos_mg = mgr_mg.process_decisions(signals)
     pos_mg_allowed = pos_mg[pos_mg["blocked_reason"].isna()]
+    pos_mg_allowed = _real_positions(pos_mg_allowed)
     pos_mg_settled = pos_mg_allowed[pos_mg_allowed["settled_win"].notna()]
     
     if not pos_mg_settled.empty:
@@ -113,6 +117,20 @@ def run_exposure_report(*, logs_root: Path = Path("logs"), input_name: str = ACT
         
         print("### Largest Winning Exposures\n")
         _print_table(best)
+
+
+def _real_positions(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame.empty:
+        return frame.copy()
+    if "counts_as_real_exposure" in frame.columns:
+        return frame[
+            frame["counts_as_real_exposure"].fillna(False).astype(bool)
+        ].copy()
+    if "execution_role" in frame.columns and frame["execution_role"].notna().any():
+        return frame[
+            frame["execution_role"].astype("string").str.lower().eq("confirmatory")
+        ].copy()
+    return frame.copy()
 
 
 def add_exposure_report_args(parser: argparse.ArgumentParser) -> None:

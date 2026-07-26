@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,9 +13,8 @@ import pandas as pd
 from .paper_strategy_logger import (
     DEFAULT_ELIGIBILITY_MODE,
     EXECUTABLE_BACKTEST_PATH,
-    add_model_scores,
-    prepare_paper_feature_frame,
-    strategy_filter_mask,
+    PaperModelBundle,
+    score_paper_decisions,
     train_paper_model_bundle,
 )
 from .schemas import SIDE_SNAPSHOT_COLUMNS
@@ -22,7 +22,7 @@ from .strategy_contract import ACTIVE_MARKET_ANCHOR_SPECS
 
 
 DEFAULT_LIVE_SETTLED_PATH = Path("logs/live_settled_side_snapshots/latest.parquet")
-ACTIVE_STRATEGY_ELIGIBILITY_MODE = "historical_executable"
+ACTIVE_STRATEGY_ELIGIBILITY_MODE = DEFAULT_ELIGIBILITY_MODE
 
 
 def run_active_strategy_backtest(
@@ -53,36 +53,64 @@ def run_active_strategy_threshold_sweep(
     include_live: bool = True,
 ) -> dict[str, Any]:
     rows = _load_backtest_rows(executable_path=executable_path, live_settled_path=live_settled_path, include_live=include_live)
-    scored = _score_active_strategy_rows(rows=rows, executable_path=executable_path)
+    bundle = train_paper_model_bundle(
+        executable_path=executable_path,
+        specs=[ACTIVE_MARKET_ANCHOR_SPECS[0]],
+    )
     return {
         "strategy": ACTIVE_MARKET_ANCHOR_SPECS[0].model_name,
         "eligibility_mode": ACTIVE_STRATEGY_ELIGIBILITY_MODE,
         "input_rows": int(len(rows)),
-        "thresholds": [_summarize_threshold(scored, threshold) for threshold in thresholds],
+        "thresholds": [
+            _summarize_threshold(
+                _score_active_strategy_rows(
+                    rows=rows,
+                    executable_path=executable_path,
+                    bundle=bundle,
+                    threshold=threshold,
+                ),
+                threshold,
+            )
+            for threshold in thresholds
+        ],
     }
 
 
-def _score_active_strategy_rows(*, rows: pd.DataFrame, executable_path: Path) -> pd.DataFrame:
-    spec = ACTIVE_MARKET_ANCHOR_SPECS[0]
-    bundle = train_paper_model_bundle(executable_path=executable_path, specs=list(ACTIVE_MARKET_ANCHOR_SPECS))
-    model, features = bundle.models[spec.model_name]
-    scored = prepare_paper_feature_frame(rows, eligibility_mode=DEFAULT_ELIGIBILITY_MODE)
-    for col in features:
-        if col not in scored.columns:
-            scored[col] = pd.NA
-    scored = add_model_scores(scored, model, features, score_kind=bundle.score_kinds.get(spec.model_name, spec.score_kind))
-    scored["active_backtest_tradable"] = scored["tradable_research"].fillna(False).astype(bool)
-    scored["eligibility_mode"] = ACTIVE_STRATEGY_ELIGIBILITY_MODE
-    return scored
+def _score_active_strategy_rows(
+    *,
+    rows: pd.DataFrame,
+    executable_path: Path,
+    bundle: PaperModelBundle | None = None,
+    threshold: float | None = None,
+) -> pd.DataFrame:
+    """Score historical rows through the exact production decision evaluator."""
+    base_spec = ACTIVE_MARKET_ANCHOR_SPECS[0]
+    spec = replace(
+        base_spec,
+        entry_threshold=base_spec.entry_threshold if threshold is None else float(threshold),
+    )
+    trained = bundle or train_paper_model_bundle(
+        executable_path=executable_path,
+        specs=[base_spec],
+    )
+    scoring_bundle = PaperModelBundle(
+        models=trained.models,
+        specs=[spec],
+        training_cutoff=trained.training_cutoff,
+        model_version=trained.model_version,
+        score_kinds=trained.score_kinds,
+    )
+    decisions = score_paper_decisions(
+        rows,
+        scoring_bundle,
+        eligibility_mode=DEFAULT_ELIGIBILITY_MODE,
+    )
+    return decisions[decisions["strategy_name"] == spec.strategy_name].reset_index(drop=True)
 
 
 def _summarize_threshold(scored: pd.DataFrame, threshold: float) -> dict[str, Any]:
     spec = ACTIVE_MARKET_ANCHOR_SPECS[0]
-    signal = scored[
-        scored["active_backtest_tradable"].fillna(False).astype(bool)
-        & strategy_filter_mask(scored, spec)
-        & (scored["edge"] >= threshold)
-    ].copy()
+    signal = scored[scored["signal"].fillna(False).astype(bool)].copy()
     if not signal.empty:
         signal = _add_map_exposure_id(signal)
         signal = signal.sort_values(["map_exposure_id", "received_at_ns"])
@@ -90,15 +118,6 @@ def _summarize_threshold(scored: pd.DataFrame, threshold: float) -> dict[str, An
     else:
         trades = signal
     settled = trades[trades["settled_win"].notna()].copy() if "settled_win" in trades.columns else trades.iloc[0:0].copy()
-    ask = pd.to_numeric(settled["book_best_ask"], errors="coerce") if "book_best_ask" in settled.columns else pd.Series(dtype=float)
-    settled_win = settled["settled_win"].fillna(False).astype(bool) if "settled_win" in settled.columns else pd.Series(dtype=bool)
-    pnl = pd.Series(dtype=float)
-    pnl_1c = pd.Series(dtype=float)
-    pnl_2c = pd.Series(dtype=float)
-    if not settled.empty:
-        pnl = pd.Series([1.0 - price if win else -price for price, win in zip(ask, settled_win)], index=settled.index)
-        pnl_1c = pd.Series([1.0 - (price + 0.01) if win else -(price + 0.01) for price, win in zip(ask, settled_win)], index=settled.index)
-        pnl_2c = pd.Series([1.0 - (price + 0.02) if win else -(price + 0.02) for price, win in zip(ask, settled_win)], index=settled.index)
     return {
         "strategy": spec.model_name,
         "entry_threshold": float(threshold),
@@ -109,17 +128,17 @@ def _summarize_threshold(scored: pd.DataFrame, threshold: float) -> dict[str, An
         "settled_trades": int(len(settled)),
         "matches": int(settled["match_id"].nunique()) if not settled.empty and "match_id" in settled.columns else 0,
         "win_rate": _mean_bool(settled, "settled_win"),
-        "avg_ask": _mean_num(settled, "book_best_ask"),
-        "pnl": float(pnl.sum()) if not pnl.empty else 0.0,
-        "pnl_1c": float(pnl_1c.sum()) if not pnl_1c.empty else 0.0,
-        "pnl_2c": float(pnl_2c.sum()) if not pnl_2c.empty else 0.0,
+        "avg_ask": _mean_num(settled, "ask"),
+        "pnl": _sum_num(settled, "paper_pnl_per_share") or 0.0,
+        "pnl_1c": _sum_num(settled, "pnl_slip_1c") or 0.0,
+        "pnl_2c": _sum_num(settled, "pnl_slip_2c") or 0.0,
     }
 
 
 def add_backtest_active_strategy_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--executable-path", default=str(EXECUTABLE_BACKTEST_PATH))
     parser.add_argument("--live-settled-path", default=str(DEFAULT_LIVE_SETTLED_PATH))
-    parser.add_argument("--no-live", action="store_true", help="use only the clean executable dataset")
+    parser.add_argument("--no-live", action="store_true", help="use only the certified historical taker dataset")
     parser.add_argument("--thresholds", default=None, help="comma-separated thresholds to test, for example 0.08,0.10,0.12,0.15")
     parser.add_argument("--format", choices=["text", "json"], default="text")
 

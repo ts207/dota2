@@ -9,9 +9,9 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-WorkingDirectory=/home/tstuv/dota2
-EnvironmentFile=/home/tstuv/dota2/.env
-ExecStart=/home/tstuv/dota2/.venv/bin/python /home/tstuv/dota2/dota2bot/gc_daemon.py
+WorkingDirectory=__PROJECT_ROOT__
+EnvironmentFile=__ENV_FILE__
+ExecStart=__PYTHON__ __PROJECT_ROOT__/dota2bot/gc_daemon.py
 Restart=on-failure
 RestartSec=15
 MemoryMax=500M

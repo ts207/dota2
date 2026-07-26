@@ -2,7 +2,7 @@ import argparse
 import json
 from pathlib import Path
 from typing import Any
-from collections import defaultdict
+
 import pandas as pd
 import numpy as np
 
@@ -68,7 +68,16 @@ def run_sizing_report(
 
     # Filter source
     if source == "active":
-        allowed = allowed[allowed["candidate_group"].isin(["primary", "gettoplive_candidate"])]
+        if (
+            strategy_name is None
+            and "execution_role" in allowed.columns
+            and allowed["execution_role"].notna().any()
+        ):
+            allowed = allowed[
+                allowed["execution_role"].astype("string").str.lower().eq("confirmatory")
+            ]
+        else:
+            allowed = allowed[allowed["candidate_group"].isin(["primary", "gettoplive_candidate"])]
     elif source == "primary":
         allowed = allowed[allowed["candidate_group"] == "primary"]
     elif source == "gettoplive":
@@ -200,7 +209,6 @@ def run_sizing_report(
         print(f"\nSource: {source} (bankroll=${bankroll}, max_shares={max_shares}, map_cap=${max_map_notional})")
     
     print("\n## Main Summary\n")
-    main_cols = ["sizing", "positions", "settled", "win", "avg ask", "avg model edge (primary)", "avg kill mom (gettoplive)", "avg source age (s)", "avg shares", "total stake", "pnl 2c", "ROI", "max DD", "worst position"]
     main_rows = []
     for r in results:
         main_rows.append({

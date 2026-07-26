@@ -44,6 +44,8 @@ def test_build_exit_decisions_holds_when_no_exit_signal():
 
     row = exits.iloc[0]
     assert bool(row["exit_signal"]) is False
+    assert row["position_state"] == "OPEN"
+    assert row["exit_evaluation_id"]
     assert row["hold_pnl_2c"] == pytest.approx(0.58)
     assert row["exit_pnl_2c"] == pytest.approx(0.58)
     assert row["pnl_delta_vs_hold"] == pytest.approx(0.0)
@@ -116,6 +118,136 @@ def test_run_paper_exit_log_dedupes_existing_decisions(tmp_path):
     assert first["written_rows"] == 1
     assert second["written_rows"] == 0
     assert second["skipped_existing_rows"] == 1
+
+
+def test_hold_can_evolve_to_one_terminal_exit_across_restarts(tmp_path):
+    decision_dir = tmp_path / "settled_decisions"
+    decision_dir.mkdir()
+    pd.DataFrame([_entry_row()]).to_parquet(decision_dir / "latest.parquet", index=False)
+    side_dir = tmp_path / "live_settled_side_snapshots"
+    side_dir.mkdir()
+    first_rows = [
+        _side_row(received_at_ns=90, game_time_sec=1099, bid=0.65, radiant_lead=7000),
+        _side_row(received_at_ns=110, game_time_sec=1199, bid=0.72, radiant_lead=7000),
+    ]
+    pd.DataFrame(first_rows).to_parquet(side_dir / "latest.parquet", index=False)
+
+    first = run_paper_exit_log(logs_root=tmp_path, input_name="settled_decisions")
+    second_rows = first_rows + [
+        _side_row(received_at_ns=210, game_time_sec=1300, bid=0.72, radiant_lead=4000),
+    ]
+    pd.DataFrame(second_rows).to_parquet(side_dir / "latest.parquet", index=False)
+    second = run_paper_exit_log(logs_root=tmp_path, input_name="settled_decisions")
+    third = run_paper_exit_log(logs_root=tmp_path, input_name="settled_decisions")
+
+    parts = sorted((tmp_path / "paper_exit_decisions_late_mom100_neg_bid70").glob("*.parquet"))
+    ledger = pd.concat([pd.read_parquet(path) for path in parts], ignore_index=True)
+    assert first["written_rows"] == 1
+    assert second["written_rows"] == 1
+    assert second["exit_signal_rows"] == 1
+    assert third["written_rows"] == 0
+    assert ledger["position_state"].tolist() == ["OPEN", "CLOSED"]
+    assert ledger["exit_decision_id"].nunique() == 1
+    assert ledger["exit_evaluation_id"].nunique() == 2
+
+
+def test_legacy_hold_does_not_block_later_terminal_exit(tmp_path):
+    decision_dir = tmp_path / "settled_decisions"
+    decision_dir.mkdir()
+    entry = _entry_row()
+    pd.DataFrame([entry]).to_parquet(decision_dir / "latest.parquet", index=False)
+    side_dir = tmp_path / "live_settled_side_snapshots"
+    side_dir.mkdir()
+    pd.DataFrame(
+        [
+            _side_row(received_at_ns=110, game_time_sec=1199, bid=0.72, radiant_lead=7000),
+            _side_row(received_at_ns=210, game_time_sec=1300, bid=0.72, radiant_lead=4000),
+        ]
+    ).to_parquet(side_dir / "latest.parquet", index=False)
+    output_dir = tmp_path / "paper_exit_decisions_late_mom100_neg_bid70"
+    output_dir.mkdir()
+    legacy = {
+        "exit_decision_id": "late_mom100_neg_bid70::entry1::m1::1::tok1",
+        "entry_decision_id": "entry1",
+        "exit_strategy_name": "late_mom100_neg_bid70",
+        "token_id": "tok1",
+        "entry_received_at_ns": 100,
+        "exit_signal": False,
+    }
+    pd.DataFrame([legacy]).to_parquet(output_dir / "part-legacy.parquet", index=False)
+
+    result = run_paper_exit_log(logs_root=tmp_path, input_name="settled_decisions")
+
+    assert result["written_rows"] == 1
+    assert result["exit_signal_rows"] == 1
+
+
+def test_corrupt_existing_exit_ledger_fails_closed(tmp_path):
+    decision_dir = tmp_path / "settled_decisions"
+    decision_dir.mkdir()
+    pd.DataFrame([_entry_row()]).to_parquet(decision_dir / "latest.parquet", index=False)
+    output_dir = tmp_path / "paper_exit_decisions_late_mom100_neg_bid70"
+    output_dir.mkdir()
+    (output_dir / "part-broken.parquet").write_text("not parquet", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="refusing to append"):
+        run_paper_exit_log(logs_root=tmp_path, input_name="settled_decisions")
+
+
+def test_non_executable_snapshot_cannot_close_position():
+    entry = pd.DataFrame([_entry_row()])
+    rows = [
+        _side_row(received_at_ns=110, game_time_sec=1199, bid=0.72, radiant_lead=7000),
+        _side_row(received_at_ns=210, game_time_sec=1300, bid=0.72, radiant_lead=4000),
+    ]
+    rows[-1]["executable_snapshot"] = False
+
+    exits = build_exit_decisions(entries=entry, sides=pd.DataFrame(rows))
+
+    assert exits.iloc[0]["position_state"] == "OPEN"
+    assert bool(exits.iloc[0]["exit_signal"]) is False
+
+
+def test_report_prefers_terminal_state_even_if_open_row_is_last():
+    terminal = {
+        "exit_decision_id": "same",
+        "exit_evaluation_id": "terminal-eval",
+        "position_state": "CLOSED",
+        "exit_signal": True,
+        "settled_win": False,
+        "hold_pnl_2c": -0.42,
+        "exit_pnl_2c": 0.29,
+        "exit_bid": 0.72,
+        "evaluation_received_at_ns": 200,
+    }
+    later_open = {
+        **terminal,
+        "exit_evaluation_id": "open-eval",
+        "position_state": "OPEN",
+        "exit_signal": False,
+        "exit_pnl_2c": -0.42,
+        "exit_bid": None,
+        "evaluation_received_at_ns": 300,
+    }
+
+    summary = summarize_exit_decisions(pd.DataFrame([terminal, later_open]))
+
+    assert summary["rows"] == 1
+    assert summary["exit_signal_rows"] == 1
+
+
+def test_nullable_position_ids_do_not_raise_ambiguous_truth_errors():
+    entry = _entry_row()
+    entry["decision_id"] = pd.NA
+    entry["token_id"] = pd.NA
+
+    exits = build_exit_decisions(
+        entries=pd.DataFrame([entry]),
+        sides=pd.DataFrame(columns=SIDE_SNAPSHOT_COLUMNS),
+    )
+
+    assert len(exits) == 1
+    assert exits.iloc[0]["position_state"] == "OPEN"
 
 
 def _entry_row(*, settled_win: bool = False) -> dict:

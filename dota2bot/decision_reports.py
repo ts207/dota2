@@ -13,6 +13,7 @@ import pandas as pd
 
 from .schemas import DECISION_COLUMNS
 from .strategy_contract import ACTIVE_SETTLED_PAPER_DECISIONS_NAME
+from .table_lock import table_lock
 
 
 DEFAULT_DECISION_NAME = "strategy_decisions"
@@ -127,12 +128,25 @@ def run_paper_validation_report(
     decisions_name: str = ACTIVE_SETTLED_PAPER_DECISIONS_NAME,
     output_format: str = "markdown",
     detail_limit: int = 10,
+    artifact_dir: Path | None = None,
+    enforce_contract: bool = False,
 ) -> str:
     """Summarize the forward paper ledger in validation-ready accounting views."""
+    contract_identity: dict[str, Any] | None = None
+    if enforce_contract:
+        from .execution_contract import validate_execution_contract
+        from .paper_strategy_logger import DEFAULT_MODEL_ARTIFACT_DIR
+
+        contract_identity = validate_execution_contract(
+            artifact_dir=artifact_dir or DEFAULT_MODEL_ARTIFACT_DIR
+        )
     decisions = _read_latest_or_dir(logs_root / decisions_name)
     if decisions.empty and decisions_name == DEFAULT_SETTLED_DECISION_NAME:
         decisions = _read_parquet_dir(logs_root / DEFAULT_DECISION_NAME)
+    if contract_identity is not None:
+        _validate_report_contract(decisions, contract_identity)
     summary = build_paper_validation_summary(decisions, detail_limit=detail_limit)
+    summary["contract"] = contract_identity
     if output_format == "json":
         return json.dumps(summary, indent=2, sort_keys=True)
     return _format_paper_validation_markdown(summary)
@@ -363,6 +377,9 @@ def first_global_signal_trades(decisions: pd.DataFrame) -> pd.DataFrame:
 
 
 def _exclude_control_decisions(decisions: pd.DataFrame) -> pd.DataFrame:
+    if "execution_role" in decisions.columns and decisions["execution_role"].notna().any():
+        role = decisions["execution_role"].astype("string").str.lower()
+        return decisions[role == "confirmatory"].copy()
     if decisions.empty or "candidate_group" not in decisions.columns:
         return decisions
     candidate_group = decisions["candidate_group"].astype("string").fillna("")
@@ -485,6 +502,27 @@ def add_paper_validation_report_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--decisions-name", default=ACTIVE_SETTLED_PAPER_DECISIONS_NAME)
     parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
     parser.add_argument("--detail-limit", type=int, default=10)
+    from .paper_strategy_logger import DEFAULT_MODEL_ARTIFACT_DIR
+
+    parser.add_argument("--artifact-dir", default=str(DEFAULT_MODEL_ARTIFACT_DIR))
+
+
+def _validate_report_contract(
+    decisions: pd.DataFrame,
+    contract_identity: dict[str, Any],
+) -> None:
+    if decisions.empty:
+        return
+    for column in ["contract_hash", "validation_epoch_id"]:
+        expected = contract_identity[column]
+        if column not in decisions.columns or decisions[column].isna().any():
+            raise ValueError(f"validation ledger is missing required {column} provenance")
+        observed = set(decisions[column].astype(str))
+        if observed != {str(expected)}:
+            raise ValueError(
+                f"validation ledger mixes or mismatches {column}: "
+                f"expected {expected!r}, got {sorted(observed)!r}"
+            )
 
 
 def _format_markdown(summary: dict[str, Any]) -> str:
@@ -697,14 +735,15 @@ def _read_latest_or_dir(path: Path) -> pd.DataFrame:
 
 
 def _read_parquet_dir(path: Path) -> pd.DataFrame:
-    files = sorted(path.glob("*.parquet"))
-    if not files:
-        return pd.DataFrame()
-    con = duckdb.connect()
-    return con.execute(
-        "select * from read_parquet(?, union_by_name=true)",
-        [str(path / "*.parquet")],
-    ).fetchdf()
+    with table_lock(path, exclusive=False):
+        files = sorted(path.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame()
+        con = duckdb.connect()
+        return con.execute(
+            "select * from read_parquet(?, union_by_name=true)",
+            [str(path / "*.parquet")],
+        ).fetchdf()
 
 
 def _pnl(ask: pd.Series, settled: pd.Series, slippage: float) -> pd.Series:

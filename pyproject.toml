@@ -1,0 +1,25 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = [
+  ".git",
+  ".venv",
+  "artifacts",
+  "datasets",
+  "logs",
+  "models",
+  "research",
+  "scratch",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [
+  "research",
+  "scratch",
+]
+
+[tool.ruff.lint]
+# Keep the maintained package free of broken names, unused imports, and dead
+# local assignments without imposing a style rewrite on historical research.
+select = ["E9", "F63", "F7", "F82", "F401", "F841"]

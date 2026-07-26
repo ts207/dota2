@@ -17,63 +17,64 @@ Why:
 from __future__ import annotations
 
 import argparse
-import shutil
 import time
 from pathlib import Path
 
 import duckdb
+
+from dota2bot.table_lock import table_lock
 
 
 TARGET_SIZE_MB = 64  # aim for ~64 MB compressed parts
 
 
 def compact_dir(path: Path, *, dry_run: bool, min_files: int) -> dict:
-    files = sorted(path.glob("part-*.parquet"))
-    if len(files) < min_files:
-        return {"table": path.name, "files_before": len(files), "skipped": True, "reason": f"< {min_files} files"}
+    with table_lock(path, exclusive=True):
+        files = sorted(path.glob("part-*.parquet"))
+        if len(files) < min_files:
+            return {"table": path.name, "files_before": len(files), "skipped": True, "reason": f"< {min_files} files"}
 
-    total_bytes = sum(f.stat().st_size for f in files)
-    print(f"  {path.name}: {len(files)} files, {total_bytes / 1_048_576:.1f} MB on disk")
+        total_bytes = sum(f.stat().st_size for f in files)
+        print(f"  {path.name}: {len(files)} files, {total_bytes / 1_048_576:.1f} MB on disk")
 
-    if dry_run:
-        return {"table": path.name, "files_before": len(files), "total_mb": total_bytes / 1_048_576, "skipped": True, "reason": "dry_run"}
+        if dry_run:
+            return {"table": path.name, "files_before": len(files), "total_mb": total_bytes / 1_048_576, "skipped": True, "reason": "dry_run"}
 
-    glob = str(path.resolve() / "part-*.parquet")
-    # The temp file must NOT end in .parquet: it lives in the directory that
-    # readers glob as '*.parquet', so an in-progress or crashed compaction
-    # would be picked up and fail on the missing footer. '.tmp' is gitignored
-    # and invisible to those globs.
-    tmp = path / f"_compact_{time.time_ns()}.parquet.tmp"
-    tmp_abs = str(tmp.resolve())
-    try:
-        con = duckdb.connect()
-        # DuckDB only supports ? params for FROM sources, not for COPY TO paths.
-        con.execute(
-            f"COPY (SELECT * FROM read_parquet(?, union_by_name=true)) "
-            f"TO '{tmp_abs}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 100000)",
-            [glob],
-        )
-        compacted_bytes = tmp.stat().st_size
-        print(f"    → compacted to {compacted_bytes / 1_048_576:.1f} MB")
+        sources = [str(file.resolve()) for file in files]
+        # The temp file must NOT end in .parquet: it lives in the directory that
+        # readers glob as '*.parquet', so an in-progress or crashed compaction
+        # would be picked up and fail on the missing footer.
+        tmp = path / f"_compact_{time.time_ns()}.parquet.tmp"
+        tmp_abs = str(tmp.resolve())
+        try:
+            con = duckdb.connect()
+            # Pass the exact locked source snapshot. A wildcard could include a
+            # part published after discovery and then delete it without copying.
+            con.execute(
+                f"COPY (SELECT * FROM read_parquet(?, union_by_name=true)) "
+                f"TO '{tmp_abs}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 100000)",
+                [sources],
+            )
+            compacted_bytes = tmp.stat().st_size
+            print(f"    → compacted to {compacted_bytes / 1_048_576:.1f} MB")
 
-        # Rename tmp into place, then delete old parts.
-        final = path / f"part-compacted-{time.time_ns()}.parquet"
-        tmp.rename(final)
-        for f in files:
-            f.unlink(missing_ok=True)
+            final = path / f"part-compacted-{time.time_ns()}.parquet"
+            tmp.replace(final)
+            for file in files:
+                file.unlink()
 
-        return {
-            "table": path.name,
-            "files_before": len(files),
-            "files_after": 1,
-            "before_mb": total_bytes / 1_048_576,
-            "after_mb": compacted_bytes / 1_048_576,
-            "ratio": total_bytes / compacted_bytes if compacted_bytes else None,
-        }
-    except Exception as exc:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
-        return {"table": path.name, "files_before": len(files), "error": str(exc)}
+            return {
+                "table": path.name,
+                "files_before": len(files),
+                "files_after": 1,
+                "before_mb": total_bytes / 1_048_576,
+                "after_mb": compacted_bytes / 1_048_576,
+                "ratio": total_bytes / compacted_bytes if compacted_bytes else None,
+            }
+        except Exception as exc:
+            if tmp.exists():
+                tmp.unlink()
+            return {"table": path.name, "files_before": len(files), "error": str(exc)}
 
 
 def main() -> None:

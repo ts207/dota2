@@ -1,36 +1,41 @@
 # systemd user units
 
-These are the units that actually run the bot. They live at
-`~/.config/systemd/user/` and are copied here so the deployment is reviewable.
+These reviewable unit templates are rendered into `~/.config/systemd/user/`.
+The installer validates the checkout, Python executable, and credentials file
+before replacing the portable placeholders.
 
-They were untracked once, and drifted: `dota2-paper.service` passed
-`--eligibility-mode`, a flag `paper-log` has never accepted, and restarted 231
-times without ever running. Every unit here sets `StartLimitBurst=5` so a unit
-that cannot start lands in `failed` instead of hammering silently.
+Only collection, settlement, compaction, and health-watchdog units are shipped.
+The obsolete paper-position-exit chain for the failed kill-momentum family was
+removed. Every long-running unit sets `StartLimitBurst=5` so a unit that cannot
+start lands in `failed` instead of hammering silently.
 
 ## Install
 
 ```sh
-cp deploy/systemd/*.service deploy/systemd/*.timer ~/.config/systemd/user/
+python scripts/install_systemd_units.py \
+    --project-root "$PWD" \
+    --python "$PWD/.venv/bin/python" \
+    --env-file "$PWD/.env"
 systemctl --user daemon-reload
-systemctl --user enable --now dota2-gc dota2-live dota2-settle \
-    dota2-paper dota2-settle-decisions dota2-positions dota2-exits
+systemctl --user enable --now dota2-gc dota2-live dota2-microstructure dota2-settle
 systemctl --user enable --now dota2-compact.timer dota2-gc-watchdog.timer
 ```
 
 ## Order
 
-`dota2-gc` is the game-state feed and everything depends on it. `dota2-live`
+`dota2-gc` is the game-state feed and `dota2-live`
 declares `Requires=dota2-gc.service`: without the Game Coordinator the logger
 polls order books with no idea what is happening in the games, which is exactly
 the outage of 2026-07-05.
 
 ```
 dota2-gc  ->  dota2-live  ->  dota2-settle
-                          ->  dota2-paper  ->  dota2-settle-decisions
-                                                 ->  dota2-positions
-                                                       ->  dota2-exits
+network   ->  dota2-microstructure
 ```
+
+The repository is currently `RESEARCH_ONLY`. No strategy execution units are
+present. A new family must clear historical and forward gates before any
+execution service is designed or added.
 
 ## Checking health
 
@@ -54,6 +59,7 @@ whenever `dota2bot runtime status` reports unhealthy.
 
 ## Credentials
 
-Every unit reads `EnvironmentFile=/home/tstuv/dota2/.env`, which is gitignored.
+Every rendered unit reads the selected environment file, which should remain
+outside version control.
 The Game Coordinator feed needs `STEAM_USERNAME` and `STEAM_REFRESH_TOKEN`.
 `STEAM_API_KEY` is optional and unused unless `--allow-web-fallback` is passed.

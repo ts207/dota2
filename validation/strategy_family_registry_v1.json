@@ -1,0 +1,37 @@
+{
+  "families": {
+    "gettoplive_kill_momentum": {
+      "evidence": [
+        {
+          "path": "validation/research/historical_promotion_assessment_v1.json",
+          "sha256": "5241a110935e8475cb6f2db6f59c56fd410036b6fe749e20c507b1dabc0532aa"
+        },
+        {
+          "path": "validation/research/development_walk_forward_v1.json",
+          "sha256": "02a244376a75fe261c4e04c4eacfba6068c6b07a1e3d63547a6d2f66434b3e98"
+        }
+      ],
+      "forward_validation_eligible": false,
+      "live_risk_eligible": false,
+      "reasons": [
+        "NO_HISTORICAL_CANDIDATE",
+        "NO_DEVELOPMENT_CANDIDATE",
+        "clustered_95pct_lower_bound_not_above_zero",
+        "profit_concentration_gate_failed",
+        "insufficient_independent_exposures"
+      ],
+      "status": "failed",
+      "strategies": [
+        "paper_gettoplive_kill_mom_favorite_hold_v1",
+        "paper_gettoplive_kill_mom_favorite_hold_v2",
+        "paper_gettoplive_kill_mom_favorite_ask65_gt600_shadow_v1",
+        "paper_gettoplive_kill_mom_benchmark_confirm_shadow_v1",
+        "paper_gettoplive_kill_mom_favorite_ask62_gt600_shadow_v1",
+        "paper_gettoplive_kill_mom_favorite_tiered_mom_shadow_v1"
+      ]
+    }
+  },
+  "schema_version": "strategy_family_registry_v1",
+  "system_mode": "RESEARCH_ONLY",
+  "updated_at_utc": "2026-07-25T00:00:00+08:00"
+}

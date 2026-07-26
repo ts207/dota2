@@ -6,8 +6,8 @@ Description=Dota2 Bot – Nightly Log Compaction
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/tstuv/dota2
-ExecStart=/home/tstuv/dota2/.venv/bin/python scripts/compact_logs.py \
+WorkingDirectory=__PROJECT_ROOT__
+ExecStart=__PYTHON__ scripts/compact_logs.py \
     --logs-root logs \
     --min-files 50
 StandardOutput=journal

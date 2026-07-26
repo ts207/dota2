@@ -1,5 +1,9 @@
 # Historical Data Quality And Backtestable Dataset Plan
 
+> **ARCHIVAL PLAN.** Retained for provenance of the void historical timing
+> path. Current work is governed by `NEXT_STEPS.md` and the frozen validation
+> artifacts under `validation/`.
+
 Date: 2026-07-10
 
 ## Goal

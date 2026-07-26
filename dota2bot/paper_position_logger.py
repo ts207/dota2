@@ -9,13 +9,21 @@ import pandas as pd
 from .exposure_manager import ExposureManager
 from .logging_store import ParquetAppendLog
 from .paper_strategy_logger import _read_parquet_dir
-from .strategy_contract import ACTIVE_PAPER_DECISIONS_NAME, ACTIVE_SETTLED_PAPER_DECISIONS_NAME
+from .strategy_contract import ACTIVE_SETTLED_PAPER_DECISIONS_NAME
 
 POSITION_COLUMNS = [
     "position_id",
     "decision_id",
+    "validation_epoch_id",
+    "contract_hash",
+    "execution_role",
+    "risk_ledger",
+    "counts_as_real_exposure",
+    "input_snapshot_id",
+    "input_feature_hash",
     "strategy_name",
     "model_name",
+    "model_version",
     "candidate_group",
     "match_id",
     "current_game_number",

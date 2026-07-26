@@ -546,7 +546,7 @@ def _side_row(
     return row
 
 def test_benchmark_confirm_uses_prior_persisted_signals(tmp_path: Path, monkeypatch):
-    from dota2bot.paper_strategy_logger import PaperModelBundle, score_paper_decisions, PaperModelSpec, PAPER_MODEL_SPECS
+    from dota2bot.paper_strategy_logger import PaperModelBundle, score_paper_decisions, PAPER_MODEL_SPECS
     bundle = PaperModelBundle(
         models={spec.model_name: (FixedProbModel(0.75), ["book_best_ask"]) for spec in PAPER_MODEL_SPECS},
         specs=PAPER_MODEL_SPECS,
@@ -571,7 +571,7 @@ def test_benchmark_confirm_uses_prior_persisted_signals(tmp_path: Path, monkeypa
 
 
 def test_benchmark_confirm_does_not_use_future_signal(tmp_path: Path, monkeypatch):
-    from dota2bot.paper_strategy_logger import PaperModelBundle, score_paper_decisions, PaperModelSpec, PAPER_MODEL_SPECS
+    from dota2bot.paper_strategy_logger import PaperModelBundle, score_paper_decisions, PAPER_MODEL_SPECS
     bundle = PaperModelBundle(
         models={spec.model_name: (FixedProbModel(0.75), ["book_best_ask"]) for spec in PAPER_MODEL_SPECS},
         specs=PAPER_MODEL_SPECS,
@@ -596,7 +596,7 @@ def test_benchmark_confirm_does_not_use_future_signal(tmp_path: Path, monkeypatc
 
 
 def test_benchmark_confirm_uses_canonical_exposure_id_not_map_exposure_id(tmp_path: Path, monkeypatch):
-    from dota2bot.paper_strategy_logger import PaperModelBundle, score_paper_decisions, PaperModelSpec, PAPER_MODEL_SPECS
+    from dota2bot.paper_strategy_logger import PaperModelBundle, score_paper_decisions, PAPER_MODEL_SPECS
     bundle = PaperModelBundle(
         models={spec.model_name: (FixedProbModel(0.75), ["book_best_ask"]) for spec in PAPER_MODEL_SPECS},
         specs=PAPER_MODEL_SPECS,

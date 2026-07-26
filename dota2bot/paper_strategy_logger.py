@@ -10,9 +10,9 @@ import argparse
 import json
 import pickle
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from dataclasses import field
-from hashlib import sha1
+from hashlib import sha1, sha256
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from .logging_store import ParquetAppendLog
+from .table_lock import table_lock
 from .schemas import DECISION_COLUMNS, SIDE_SNAPSHOT_COLUMNS
 from .settle_live import normalize_side_snapshot_frame
 from .side_features import RESEARCH_MIN_GAME_TIME_SEC, TOWER_STATE_SCHEMA, add_side_features
@@ -36,7 +37,9 @@ from .strategy_contract import (
 from .transition_features import add_transition_features
 
 
-EXECUTABLE_BACKTEST_PATH = Path("datasets/clean_executable_backtest_dataset/clean_backtest_side_snapshots.parquet")
+EXECUTABLE_BACKTEST_PATH = Path(
+    "datasets/certified_research_dataset_v1/certified_historical_taker_snapshots.parquet"
+)
 MODEL_VERSION = ACTIVE_MARKET_ANCHOR_MODEL_VERSION
 DEFAULT_MODEL_ARTIFACT_DIR = Path("models/market_anchor") / MODEL_VERSION
 MODEL_BUNDLE_FILENAME = "model_bundle.pkl"
@@ -46,6 +49,10 @@ DEFAULT_OUTPUT_NAME = "strategy_decisions"
 DEFAULT_ELIGIBILITY_MODE = ACTIVE_MARKET_ANCHOR_ELIGIBILITY_MODE
 HISTORICAL_RESEARCH_ELIGIBILITY_MODE = "historical_research"
 ELIGIBILITY_MODES = {DEFAULT_ELIGIBILITY_MODE, HISTORICAL_RESEARCH_ELIGIBILITY_MODE}
+VALIDATION_STATUS_ACTIVE = "ACTIVE"
+VALIDATION_STATUS_RESEARCH_ONLY = "RESEARCH_ONLY"
+VALIDATION_STATUS_VOID_TECHNICAL = "VOID_TECHNICAL"
+MAX_FEATURE_HISTORY_SEC = 600.0
 
 
 PaperModelSpec = StrategySpec
@@ -117,6 +124,8 @@ def save_paper_model_bundle(
         "model_version": bundle.model_version,
         "training_cutoff": bundle.training_cutoff,
         "frozen_at_ns": int(frozen_at_ns),
+        "validation_epoch_id": f"{bundle.model_version}:{int(frozen_at_ns)}",
+        "validation_status": VALIDATION_STATUS_ACTIVE,
         "tower_state_schema": TOWER_STATE_SCHEMA,
         "executable_path": str(executable_path),
         "models": {
@@ -129,6 +138,9 @@ def save_paper_model_bundle(
         "specs": [_spec_manifest(spec) for spec in bundle.specs],
     }
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+    from .execution_contract import attach_execution_contract
+
+    contract = attach_execution_contract(artifact_dir=artifact_dir)
     return {
         "artifact_dir": str(artifact_dir),
         "bundle_path": str(bundle_path),
@@ -137,6 +149,7 @@ def save_paper_model_bundle(
         "training_cutoff": bundle.training_cutoff,
         "frozen_at_ns": int(frozen_at_ns),
         "models": sorted(bundle.models),
+        **contract,
     }
 
 
@@ -146,6 +159,13 @@ def train_and_save_paper_model_bundle(
     artifact_dir: Path = DEFAULT_MODEL_ARTIFACT_DIR,
     specs: list[PaperModelSpec] | None = None,
 ) -> dict[str, Any]:
+    from .strategy_contract import EXECUTION_MODE_RESEARCH_ONLY, SYSTEM_EXECUTION_MODE
+
+    if SYSTEM_EXECUTION_MODE == EXECUTION_MODE_RESEARCH_ONLY:
+        raise ValueError(
+            "cannot create a new forward-validation freeze while system mode is RESEARCH_ONLY; "
+            "promote a preregistered family through the historical gates first"
+        )
     bundle = train_paper_model_bundle(executable_path=executable_path, specs=specs)
     return save_paper_model_bundle(bundle, artifact_dir=artifact_dir, executable_path=executable_path)
 
@@ -195,6 +215,12 @@ def validate_paper_model_artifact(*, artifact_dir: Path = DEFAULT_MODEL_ARTIFACT
         raise ValueError(
             f"artifact manifest model_version={manifest.get('model_version')!r} does not match active {MODEL_VERSION!r}"
         )
+    validation_status = manifest.get("validation_status")
+    if validation_status != VALIDATION_STATUS_ACTIVE:
+        raise ValueError(
+            "artifact validation_status must be ACTIVE before runtime or promotion reporting; "
+            f"got {validation_status!r}"
+        )
     expected_specs = [_spec_manifest(spec) for spec in PAPER_MODEL_SPECS]
     manifest_specs = [_normalize_spec_manifest(spec) for spec in manifest.get("specs", [])]
     if manifest_specs != expected_specs:
@@ -214,14 +240,20 @@ def validate_paper_model_artifact(*, artifact_dir: Path = DEFAULT_MODEL_ARTIFACT
     if frozen_at_ns is None:
         raise ValueError("artifact manifest is missing frozen_at_ns; re-run freeze-paper-model before validation")
 
+    from .execution_contract import validate_execution_contract
+
+    contract = validate_execution_contract(artifact_dir=artifact_dir)
     return {
         "artifact_dir": str(artifact_dir),
         "bundle_path": str(bundle_path),
         "manifest_path": str(manifest_path),
         "model_version": MODEL_VERSION,
         "frozen_at_ns": frozen_at_ns,
+        "validation_epoch_id": manifest.get("validation_epoch_id"),
+        "validation_status": validation_status,
         "models": [spec.model_name for spec in PAPER_MODEL_SPECS],
         "valid": True,
+        "contract": contract,
     }
 
 
@@ -240,6 +272,8 @@ def _spec_manifest(spec: PaperModelSpec) -> dict[str, Any]:
         "min_side_kill_mom": getattr(spec, "min_side_kill_mom", None),
         "max_source_update_age_sec": getattr(spec, "max_source_update_age_sec", None),
         "deterministic_rule": getattr(spec, "deterministic_rule", False),
+        "tiered_kill_mom": getattr(spec, "tiered_kill_mom", False),
+        "execution_role": getattr(spec, "execution_role", "shadow"),
     }
     return _normalize_spec_manifest(raw)
 
@@ -255,6 +289,8 @@ def _normalize_spec_manifest(spec: dict[str, Any]) -> dict[str, Any]:
         "min_side_kill_mom": None,
         "max_source_update_age_sec": None,
         "deterministic_rule": False,
+        "tiered_kill_mom": False,
+        "execution_role": "shadow",
     }
     normalized = {**defaults, **spec}
     if isinstance(normalized.get("market_scopes"), list):
@@ -273,6 +309,8 @@ def _normalize_spec_manifest(spec: dict[str, Any]) -> dict[str, Any]:
         "min_side_kill_mom",
         "max_source_update_age_sec",
         "deterministic_rule",
+        "tiered_kill_mom",
+        "execution_role",
     ]
     return {key: normalized.get(key) for key in keys}
 
@@ -283,6 +321,7 @@ def score_paper_decisions(
     *,
     eligibility_mode: str = DEFAULT_ELIGIBILITY_MODE,
     prior_benchmark_signals: pd.DataFrame | None = None,
+    contract_identity: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
     """Score side snapshots for all configured paper candidates."""
     if frame.empty:
@@ -302,14 +341,14 @@ def score_paper_decisions(
         scored["signal"] = scored["tradable_paper"] & scored["strategy_filter"] & (scored["edge"] >= spec.entry_threshold)
         scored["reason"] = scored.apply(lambda row: _decision_reason(row, spec.entry_threshold), axis=1)
         for row in scored.to_dict(orient="records"):
-            decisions.append(_decision_row(row, spec, bundle))
+            decisions.append(_decision_row(row, spec, bundle, contract_identity=contract_identity))
     for spec in PAPER_RULE_MODEL_SPECS:
         scored = add_rule_scores(featured.copy(), spec, decisions, prior_benchmark_signals)
         scored["strategy_filter"] = strategy_filter_mask(scored, spec)
         scored["signal"] = scored["tradable_paper"] & scored["strategy_filter"] & (scored["edge"] >= spec.entry_threshold)
         scored["reason"] = scored.apply(lambda row: _decision_reason(row, spec.entry_threshold), axis=1)
         for row in scored.to_dict(orient="records"):
-            decisions.append(_decision_row(row, spec, bundle))
+            decisions.append(_decision_row(row, spec, bundle, contract_identity=contract_identity))
 
     out = pd.DataFrame(decisions, columns=DECISION_COLUMNS)
     if out.empty:
@@ -481,14 +520,21 @@ def run_paper_log(
     eligibility_mode: str = DEFAULT_ELIGIBILITY_MODE,
     force_full_rescore: bool = False,
     research_rescore: bool = False,
+    enforce_contract: bool = False,
 ) -> dict[str, Any]:
+    contract_identity: dict[str, Any] | None = None
+    if enforce_contract and not research_rescore:
+        validation = validate_paper_model_artifact(artifact_dir=artifact_dir)
+        contract_identity = validation["contract"]
     input_dir = logs_root / input_name
-    # Push the watermark filter down into DuckDB so only matching row-groups
-    # are read from disk — avoids loading the entire (growing) directory.
-    frame = _read_parquet_dir(input_dir, min_received_at_ns=min_received_at_ns)
+    # Read only new rows for emission and watermarking. Feature construction
+    # gets a bounded, causal history frame for the matches in this batch.
+    new_frame = _deduplicate_snapshot_rows(
+        _read_parquet_dir(input_dir, min_received_at_ns=min_received_at_ns)
+    )
     if limit is not None:
-        frame = frame.tail(limit).copy()
-    if frame.empty:
+        new_frame = new_frame.tail(limit).copy()
+    if new_frame.empty:
         return {
             "input_rows": 0,
             "decision_rows": 0,
@@ -501,11 +547,18 @@ def run_paper_log(
         }
 
     bundle = load_paper_model_bundle(artifact_dir=artifact_dir)
+    if research_rescore:
+        contract_identity = {
+            "validation_epoch_id": f"research:{bundle.model_version}",
+            "contract_hash": "research_only",
+        }
+    elif contract_identity is None:
+        contract_identity = _read_contract_identity(artifact_dir)
     frozen_at_ns = _manifest_frozen_at_ns(artifact_dir=artifact_dir)
     if frozen_at_ns is None and (artifact_dir / MODEL_MANIFEST_FILENAME).exists():
         raise ValueError("artifact manifest is missing frozen_at_ns; re-run freeze-paper-model before validation")
-    if frozen_at_ns is not None and "received_at_ns" in frame.columns:
-        received = pd.to_numeric(frame["received_at_ns"], errors="coerce")
+    if frozen_at_ns is not None and "received_at_ns" in new_frame.columns:
+        received = pd.to_numeric(new_frame["received_at_ns"], errors="coerce")
         pre_freeze = received < frozen_at_ns
         if pre_freeze.any():
             pre_freeze_rows = int(pre_freeze.sum())
@@ -518,7 +571,16 @@ def run_paper_log(
                 )
             if not output_name.startswith("research_only/"):
                 output_name = f"research_only/{output_name}"
-    
+
+    history = _read_feature_history(
+        input_dir,
+        new_frame,
+        before_received_at_ns=min_received_at_ns,
+    )
+    frame = _deduplicate_snapshot_rows(
+        pd.concat([history, new_frame], ignore_index=True, sort=False)
+    )
+
     prior_benchmark_signals = None
     if not frame.empty and "received_at_ns" in frame.columns:
         min_frame_ns = pd.to_numeric(frame["received_at_ns"], errors="coerce").min()
@@ -542,7 +604,16 @@ def run_paper_log(
                 except Exception:
                     pass
 
-    decisions = score_paper_decisions(frame, bundle, eligibility_mode=eligibility_mode, prior_benchmark_signals=prior_benchmark_signals)
+    decisions = score_paper_decisions(
+        frame,
+        bundle,
+        eligibility_mode=eligibility_mode,
+        prior_benchmark_signals=prior_benchmark_signals,
+        contract_identity=contract_identity,
+    )
+    if min_received_at_ns is not None and not decisions.empty:
+        decision_received = pd.to_numeric(decisions["received_at_ns"], errors="coerce")
+        decisions = decisions[decision_received >= min_received_at_ns].copy()
     if signals_only:
         decisions = decisions[decisions["signal"].fillna(False).astype(bool)].copy()
 
@@ -563,8 +634,8 @@ def run_paper_log(
     # Track max watermark *before* any signals_only filter so the loop can
     # advance past rows that produce no decisions.
     max_ns: int | None = None
-    if not frame.empty and "received_at_ns" in frame.columns:
-        raw_max = pd.to_numeric(frame["received_at_ns"], errors="coerce").max()
+    if not new_frame.empty and "received_at_ns" in new_frame.columns:
+        raw_max = pd.to_numeric(new_frame["received_at_ns"], errors="coerce").max()
         if not pd.isna(raw_max):
             max_ns = int(raw_max)
 
@@ -576,7 +647,8 @@ def run_paper_log(
     out_path = log.flush()
     signal_rows = int(decisions["signal"].fillna(False).astype(bool).sum()) if not decisions.empty else 0
     return {
-        "input_rows": int(len(frame)),
+        "input_rows": int(len(new_frame)),
+        "feature_context_rows": int(len(history)),
         "decision_rows": int(before),
         "written_rows": int(len(decisions)),
         "signal_rows": signal_rows,
@@ -589,6 +661,8 @@ def run_paper_log(
         "eligibility_mode": eligibility_mode,
         "frozen_at_ns": frozen_at_ns,
         "research_rescore": bool(research_rescore),
+        "contract_hash": (contract_identity or {}).get("contract_hash"),
+        "validation_epoch_id": (contract_identity or {}).get("validation_epoch_id"),
     }
 
 
@@ -639,6 +713,7 @@ def run_paper_log_loop(
             min_received_at_ns=watermark,
             eligibility_mode=eligibility_mode,
             research_rescore=research_rescore,
+            enforce_contract=not research_rescore,
         )
         # Advance the watermark so next iteration skips already-processed rows.
         new_watermark = result.get("max_received_at_ns")
@@ -669,7 +744,13 @@ def add_freeze_paper_model_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--artifact-dir", default=str(DEFAULT_MODEL_ARTIFACT_DIR))
 
 
-def _decision_row(row: dict[str, Any], spec: PaperModelSpec, bundle: PaperModelBundle) -> dict[str, Any]:
+def _decision_row(
+    row: dict[str, Any],
+    spec: PaperModelSpec,
+    bundle: PaperModelBundle,
+    *,
+    contract_identity: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     signal = bool(row.get("signal"))
     ask = _num_or_none(row.get("book_best_ask"))
     settled_win = _bool_or_none(row.get("settled_win"))
@@ -677,7 +758,17 @@ def _decision_row(row: dict[str, Any], spec: PaperModelSpec, bundle: PaperModelB
     pnl_1c = _settlement_pnl(ask, settled_win, signal, slippage=0.01)
     pnl_2c = _settlement_pnl(ask, settled_win, signal, slippage=0.02)
     decision = {
-        "decision_id": _decision_id(spec.strategy_name, bundle.model_version, row),
+        "decision_id": _decision_id(
+            spec.strategy_name,
+            bundle.model_version,
+            row,
+            contract_hash=(contract_identity or {}).get("contract_hash"),
+        ),
+        "validation_epoch_id": (contract_identity or {}).get("validation_epoch_id"),
+        "contract_hash": (contract_identity or {}).get("contract_hash"),
+        "execution_role": _execution_role(spec),
+        "input_snapshot_id": _input_snapshot_id(row),
+        "input_feature_hash": _input_feature_hash(row),
         "strategy_name": spec.strategy_name,
         "model_name": spec.model_name,
         "model_version": bundle.model_version,
@@ -854,24 +945,98 @@ def _ensure_side_columns(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _read_parquet_dir(path: Path, min_received_at_ns: int | None = None) -> pd.DataFrame:
-    files = sorted(path.glob("*.parquet"))
-    if not files:
-        return pd.DataFrame()
-    con = duckdb.connect()
-    glob = str(path / "*.parquet")
-    if min_received_at_ns is not None:
-        # DuckDB pushes the predicate into the parquet reader so only
-        # matching row-groups are scanned — orders of magnitude cheaper
-        # than loading the full directory into a DataFrame.
+    with table_lock(path, exclusive=False):
+        files = sorted(path.glob("*.parquet"))
+        if not files:
+            return pd.DataFrame()
+        con = duckdb.connect()
+        glob = str(path / "*.parquet")
+        if min_received_at_ns is not None:
+            # DuckDB pushes the predicate into the parquet reader so only
+            # matching row-groups are scanned — orders of magnitude cheaper
+            # than loading the full directory into a DataFrame.
+            return con.execute(
+                "select * from read_parquet(?, union_by_name=true)"
+                " where received_at_ns >= ?",
+                [glob, min_received_at_ns],
+            ).fetchdf()
         return con.execute(
-            "select * from read_parquet(?, union_by_name=true)"
-            " where received_at_ns >= ?",
-            [glob, min_received_at_ns],
+            "select * from read_parquet(?, union_by_name=true)",
+            [glob],
         ).fetchdf()
-    return con.execute(
-        "select * from read_parquet(?, union_by_name=true)",
-        [glob],
-    ).fetchdf()
+
+
+def _read_feature_history(
+    path: Path,
+    new_frame: pd.DataFrame,
+    *,
+    before_received_at_ns: int | None,
+) -> pd.DataFrame:
+    """Read bounded causal context for matches represented in ``new_frame``."""
+    if before_received_at_ns is None or new_frame.empty or "match_id" not in new_frame.columns:
+        return new_frame.iloc[0:0].copy()
+    match_bounds = new_frame[["match_id", "game_time_sec"]].copy()
+    match_bounds["match_id"] = match_bounds["match_id"].astype("string")
+    match_bounds["game_time_sec"] = pd.to_numeric(match_bounds["game_time_sec"], errors="coerce")
+    match_bounds = (
+        match_bounds.dropna(subset=["match_id", "game_time_sec"])
+        .groupby("match_id", as_index=False)["game_time_sec"]
+        .min()
+        .rename(columns={"game_time_sec": "min_game_time_sec"})
+    )
+    if match_bounds.empty:
+        return new_frame.iloc[0:0].copy()
+    with table_lock(path, exclusive=False):
+        files = sorted(path.glob("*.parquet"))
+        if not files:
+            return new_frame.iloc[0:0].copy()
+        con = duckdb.connect()
+        con.register("feature_match_bounds", match_bounds)
+        try:
+            return con.execute(
+            """
+            select snapshots.*
+            from read_parquet(?, union_by_name=true) as snapshots
+            inner join feature_match_bounds as bounds
+              on cast(snapshots.match_id as varchar) = bounds.match_id
+            where cast(snapshots.received_at_ns as bigint) < ?
+              and cast(snapshots.game_time_sec as double)
+                    >= bounds.min_game_time_sec - ?
+            """,
+            [
+                str(path / "*.parquet"),
+                int(before_received_at_ns),
+                float(MAX_FEATURE_HISTORY_SEC),
+            ],
+            ).fetchdf()
+        finally:
+            con.close()
+
+
+def _deduplicate_snapshot_rows(frame: pd.DataFrame) -> pd.DataFrame:
+    """Choose one stable row for each logical side snapshot."""
+    if frame.empty:
+        return frame.copy()
+    out = frame.copy()
+    identity = [
+        col
+        for col in [
+            "match_id",
+            "market_id",
+            "current_game_number",
+            "token_id",
+            "side",
+            "received_at_ns",
+        ]
+        if col in out.columns
+    ]
+    if not identity:
+        return out.drop_duplicates().reset_index(drop=True)
+    canonical = out.astype("string").fillna("<NA>")
+    out["_snapshot_row_hash"] = pd.util.hash_pandas_object(canonical, index=False).astype("uint64")
+    out = out.sort_values(identity + ["_snapshot_row_hash"], kind="mergesort")
+    out = out.drop_duplicates(identity, keep="last")
+    return out.drop(columns=["_snapshot_row_hash"]).reset_index(drop=True)
 
 
 def _has_existing_decisions(path: Path) -> bool:
@@ -915,11 +1080,18 @@ def _latest_decision_watermark(path: Path) -> int | None:
         return None
 
 
-def _decision_id(strategy_name: str, model_version: str, row: dict[str, Any]) -> str:
+def _decision_id(
+    strategy_name: str,
+    model_version: str,
+    row: dict[str, Any],
+    *,
+    contract_hash: str | None = None,
+) -> str:
     raw = "|".join(
         [
             strategy_name,
             model_version,
+            str(contract_hash or ""),
             str(row.get("match_id")),
             str(row.get("market_id")),
             str(row.get("token_id")),
@@ -927,6 +1099,85 @@ def _decision_id(strategy_name: str, model_version: str, row: dict[str, Any]) ->
         ]
     )
     return sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _execution_role(spec: PaperModelSpec) -> str:
+    role = getattr(spec, "execution_role", None)
+    if role:
+        return str(role)
+    if getattr(spec, "strategy_name", "") == "paper_gettoplive_kill_mom_favorite_hold_v2":
+        return "confirmatory"
+    if getattr(spec, "candidate_group", "") == "control":
+        return "control"
+    return "shadow"
+
+
+def _input_snapshot_id(row: dict[str, Any]) -> str:
+    raw = "|".join(
+        str(row.get(key))
+        for key in [
+            "match_id",
+            "market_id",
+            "current_game_number",
+            "token_id",
+            "side",
+            "received_at_ns",
+        ]
+    )
+    return sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _input_feature_hash(row: dict[str, Any]) -> str:
+    feature_names = [
+        "book_best_ask",
+        "book_best_bid",
+        "book_age_ms",
+        "book_spread",
+        "book_ask_size",
+        "game_time_sec",
+        "side_nw",
+        "side_score",
+        "side_mom_100",
+        "side_mom_300",
+        "side_kill_mom",
+        "side_tower",
+        "side_rax",
+        "structure_score",
+        "source_update_age_sec",
+    ]
+    payload = {
+        key: _json_scalar(row.get(key))
+        for key in feature_names
+    }
+    return sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _json_scalar(value: Any) -> Any:
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if hasattr(value, "item"):
+        return value.item()
+    return value
+
+
+def _read_contract_identity(artifact_dir: Path) -> dict[str, Any] | None:
+    manifest_path = artifact_dir / MODEL_MANIFEST_FILENAME
+    if not manifest_path.exists():
+        return None
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not manifest.get("contract_hash"):
+        return None
+    return {
+        "validation_epoch_id": manifest.get("validation_epoch_id"),
+        "contract_hash": manifest.get("contract_hash"),
+    }
 
 
 def _settlement_pnl(ask: float | None, settled_win: bool | None, signal: bool, *, slippage: float) -> float | None:

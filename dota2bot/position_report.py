@@ -31,8 +31,14 @@ def run_position_report(*, logs_root: Path = Path("logs"), input_name: str = "pa
             print(f"No positions found after filtering for strategy_name={strategy_name}.")
             return
 
-    allowed = frame[frame["blocked_reason"].isna()].copy()
+    all_allowed = frame[frame["blocked_reason"].isna()].copy()
     blocked = frame[~frame["blocked_reason"].isna()].copy()
+    if "execution_role" in all_allowed.columns and all_allowed["execution_role"].notna().any():
+        allowed = all_allowed[
+            all_allowed["execution_role"].astype("string").str.lower().eq("confirmatory")
+        ].copy()
+    else:
+        allowed = all_allowed
     settled = allowed[allowed["settled_win"].notna()].copy()
     pending = allowed[allowed["settled_win"].isna()].copy()
 
@@ -41,7 +47,8 @@ def run_position_report(*, logs_root: Path = Path("logs"), input_name: str = "pa
     else:
         print("# Position Report\n")
     print(f"- total position records: {len(frame)}")
-    print(f"- allowed positions: {len(allowed)}")
+    print(f"- allowed real-risk positions: {len(allowed)}")
+    print(f"- allowed virtual shadow positions: {len(all_allowed) - len(allowed)}")
     print(f"- blocked decisions: {len(blocked)}")
     print(f"- settled allowed positions: {len(settled)}")
     print(f"- pending allowed positions: {len(pending)}")

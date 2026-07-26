@@ -2,10 +2,16 @@ import hashlib
 from typing import Any
 
 import pandas as pd
-import pytest
 
 from dota2bot.exposure_manager import ExposureManager, DEFAULT_LIMITS
-from dota2bot.strategy_contract import PAPER_DECISION_SPECS
+from dota2bot.strategy_contract import EXECUTION_MODE_FORWARD_VALIDATION, PAPER_DECISION_SPECS
+
+
+def _manager(limits=None) -> ExposureManager:
+    return ExposureManager(
+        limits=limits,
+        execution_mode=EXECUTION_MODE_FORWARD_VALIDATION,
+    )
 
 
 def _row(
@@ -32,20 +38,20 @@ def _row(
 
 
 def test_current_strategies_get_limits():
-    manager = ExposureManager()
+    manager = _manager()
     for spec in PAPER_DECISION_SPECS:
         strat = spec.strategy_name
         assert strat in manager.limits
         limit = manager.limits[strat]
         assert limit.strategy_name == strat
-        if getattr(spec, "candidate_group", "") == "control":
+        if getattr(spec, "execution_role", "") in {"control", "disabled"}:
             assert limit.max_entries_per_map == 0
         else:
             assert limit.max_entries_per_map == 1
 
 
 def test_opposite_side_blocked():
-    manager = ExposureManager()
+    manager = _manager()
     decisions = pd.DataFrame([
         _row(side="team_a", decision_id="d1"),
         _row(side="team_b", decision_id="d2", entry_ns=1000 * 1000 * 1000 + 1),
@@ -57,7 +63,7 @@ def test_opposite_side_blocked():
 
 
 def test_same_side_repeated_blocked_at_cap_1():
-    manager = ExposureManager()
+    manager = _manager()
     decisions = pd.DataFrame([
         _row(side="team_a", decision_id="d1"),
         _row(side="team_a", decision_id="d2", entry_ns=1000 * 1000 * 1000 + 400 * 1e9), # after cooldown
@@ -72,7 +78,7 @@ def test_cooldown_blocks_second_entry():
     from dataclasses import replace
     # Need to change cap to 2 to see cooldown block
     mod_limits = {k: replace(v, max_entries_per_map=2) for k, v in DEFAULT_LIMITS.items()}
-    manager = ExposureManager(limits=mod_limits)
+    manager = _manager(mod_limits)
     
     decisions = pd.DataFrame([
         _row(side="team_a", decision_id="d1"),
@@ -87,7 +93,7 @@ def test_cooldown_blocks_second_entry():
 def test_cap_2_allows_two_blocks_third():
     from dataclasses import replace
     mod_limits = {k: replace(v, max_entries_per_map=2) for k, v in DEFAULT_LIMITS.items()}
-    manager = ExposureManager(limits=mod_limits)
+    manager = _manager(mod_limits)
     
     decisions = pd.DataFrame([
         _row(side="team_a", decision_id="d1", entry_ns=1000 * 1e9),
@@ -102,8 +108,8 @@ def test_cap_2_allows_two_blocks_third():
 
 
 def test_deterministic_position_id():
-    manager1 = ExposureManager()
-    manager2 = ExposureManager()
+    manager1 = _manager()
+    manager2 = _manager()
     decisions = pd.DataFrame([_row()])
     
     pos1 = manager1.process_decisions(decisions)
@@ -118,7 +124,7 @@ def test_deterministic_position_id():
 def test_shares_aware_pnl():
     from dataclasses import replace
     mod_limits = {k: replace(v, max_shares_per_entry=2.5) for k, v in DEFAULT_LIMITS.items()}
-    manager = ExposureManager(limits=mod_limits)
+    manager = _manager(mod_limits)
     
     decisions = pd.DataFrame([_row(pnl_slip_2c=2.0)])
     pos = manager.process_decisions(decisions)
@@ -129,12 +135,12 @@ def test_shares_aware_pnl():
 
 
 def test_load_state_append():
-    manager = ExposureManager()
+    manager = _manager()
     decisions1 = pd.DataFrame([_row(side="team_a", decision_id="d1")])
     pos1 = manager.process_decisions(decisions1)
     
     # Simulate append by creating a new manager and loading state
-    manager2 = ExposureManager()
+    manager2 = _manager()
     manager2.load_state(pos1)
     
     # Try to insert same map again
@@ -145,12 +151,12 @@ def test_load_state_append():
 
 
 def test_portfolio_opposite_side_blocking():
-    from dota2bot.exposure_manager import ExposureManager, ExposureLimit
+    from dota2bot.exposure_manager import ExposureLimit
     limits = {
         "primary": ExposureLimit("primary", max_entries_per_map=1, block_opposite_side_portfolio=True),
         "gettoplive_candidate": ExposureLimit("gettoplive_candidate", max_entries_per_map=1, block_opposite_side_portfolio=True)
     }
-    mgr = ExposureManager(limits)
+    mgr = _manager(limits)
     
     # Primary buys radiant
     decisions = pd.DataFrame([{
@@ -180,13 +186,13 @@ def test_portfolio_opposite_side_blocking():
 
 
 def test_benchmark_contamination_portfolio_blocking():
-    from dota2bot.exposure_manager import ExposureManager, ExposureLimit
+    from dota2bot.exposure_manager import ExposureLimit
     limits = {
         "primary": ExposureLimit("primary", max_entries_per_map=1, block_opposite_side_portfolio=True),
         "gettoplive_candidate": ExposureLimit("gettoplive_candidate", max_entries_per_map=1, block_opposite_side_portfolio=True),
         "benchmark": ExposureLimit("benchmark", max_entries_per_map=1, block_opposite_side_portfolio=False)
     }
-    mgr = ExposureManager(limits)
+    mgr = _manager(limits)
     
     decisions = pd.DataFrame([
         {
@@ -223,3 +229,70 @@ def test_benchmark_contamination_portfolio_blocking():
     # gettoplive_candidate should be blocked by primary
     assert pos.iloc[2]["blocked_reason"] == "opposite_side_already_held_portfolio"
 
+
+def test_shadow_strategies_use_independent_virtual_ledgers():
+    manager = _manager()
+    first_strategy = "paper_winprob_logistic_evfilter_mapequiv_ask20_50_e05_gt900_mom100nonneg"
+    second_strategy = "paper_market_momentum_logistic_mapequiv_ask20_50_e05_gt600_shadow_v1"
+    decisions = pd.DataFrame(
+        [
+            {
+                **_row(
+                    strategy_name=first_strategy,
+                    side="radiant",
+                    decision_id="shadow-1",
+                ),
+                "execution_role": "shadow",
+            },
+            {
+                **_row(
+                    strategy_name=second_strategy,
+                    side="dire",
+                    decision_id="shadow-2",
+                    entry_ns=1000 * 1000 * 1000 + 1,
+                ),
+                "execution_role": "shadow",
+            },
+        ]
+    )
+
+    positions = manager.process_decisions(decisions)
+
+    assert positions["blocked_reason"].isna().all()
+    assert set(positions["risk_ledger"]) == {
+        f"virtual:{first_strategy}",
+        f"virtual:{second_strategy}",
+    }
+    assert not positions["counts_as_real_exposure"].any()
+    assert manager.real_positions_by_map == {}
+
+
+def test_shadow_position_cannot_block_confirmatory_real_risk():
+    manager = _manager()
+    decisions = pd.DataFrame(
+        [
+            {
+                **_row(
+                    strategy_name="paper_winprob_logistic_evfilter_mapequiv_ask20_50_e05_gt900_mom100nonneg",
+                    side="radiant",
+                    decision_id="shadow",
+                ),
+                "execution_role": "shadow",
+            },
+            {
+                **_row(
+                    strategy_name="paper_market_momentum_logistic_mapequiv_ask20_50_e05_gt600_shadow_v1",
+                    side="dire",
+                    decision_id="confirmatory",
+                    entry_ns=1000 * 1000 * 1000 + 1,
+                ),
+                "execution_role": "confirmatory",
+            },
+        ]
+    )
+
+    positions = manager.process_decisions(decisions)
+
+    assert positions["blocked_reason"].isna().all()
+    assert positions.iloc[1]["risk_ledger"] == "real"
+    assert bool(positions.iloc[1]["counts_as_real_exposure"]) is True

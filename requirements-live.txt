@@ -1,0 +1,8 @@
+-r requirements-core.txt
+
+# Game Coordinator runtime. ValvePython's generated protobuf modules require
+# the legacy protobuf runtime until that upstream stack is regenerated.
+dota2==1.1.0
+gevent>=24.2.1,<27
+protobuf==3.20.3
+steam[client]==1.4.4

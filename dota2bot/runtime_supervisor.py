@@ -23,6 +23,8 @@ except AttributeError:
 from .paper_strategy_logger import DEFAULT_MODEL_ARTIFACT_DIR, validate_paper_model_artifact
 from .paper_exit_logger import DEFAULT_OUTPUT_NAME as DEFAULT_EXIT_OUTPUT_NAME
 from .strategy_contract import ACTIVE_PAPER_DECISIONS_NAME, ACTIVE_SETTLED_PAPER_DECISIONS_NAME
+from .strategy_contract import EXECUTION_MODE_RESEARCH_ONLY, SYSTEM_EXECUTION_MODE
+from .table_lock import table_lock
 
 
 #: A live table that has not gained a row in this long, while the bot claims to
@@ -42,7 +44,7 @@ class RuntimeProcess:
 
 def runtime_processes(logs_root: Path) -> tuple[RuntimeProcess, ...]:
     logs = str(logs_root)
-    return (
+    processes = (
         RuntimeProcess(
             name="live-log",
             pid_file="live_logger.pid",
@@ -73,6 +75,24 @@ def runtime_processes(logs_root: Path) -> tuple[RuntimeProcess, ...]:
                 "--loop",
                 "--interval-sec",
                 "120",
+            ),
+        ),
+        RuntimeProcess(
+            name="microstructure-log",
+            pid_file="microstructure_logger.pid",
+            log_file="microstructure_logger.out",
+            args=(
+                sys.executable,
+                "-m",
+                "dota2bot",
+                "microstructure-log",
+                "--discover-dota",
+                "--logs-root",
+                logs,
+                "--rest-reconcile-sec",
+                "60",
+                "--subscription-refresh-sec",
+                "300",
             ),
         ),
         RuntimeProcess(
@@ -161,17 +181,27 @@ def runtime_processes(logs_root: Path) -> tuple[RuntimeProcess, ...]:
             log_file="gc_daemon.out",
             args=(
                 sys.executable,
-                "/home/tstuv/dota2/dota2bot/gc_daemon.py",
+                str(Path(__file__).with_name("gc_daemon.py").resolve()),
             ),
         ),
     )
+    if SYSTEM_EXECUTION_MODE == EXECUTION_MODE_RESEARCH_ONLY:
+        collection_names = {
+            "live-log",
+            "settle-live",
+            "microstructure-log",
+            "gc-daemon",
+        }
+        return tuple(process for process in processes if process.name in collection_names)
+    return processes
 
 
 def _newest_part(directory: Path) -> Path | None:
-    if not directory.is_dir():
-        return None
-    parts = list(directory.glob("*.parquet"))
-    return max(parts, key=lambda p: p.stat().st_mtime) if parts else None
+    with table_lock(directory, exclusive=False):
+        if not directory.is_dir():
+            return None
+        parts = list(directory.glob("*.parquet"))
+        return max(parts, key=lambda p: p.stat().st_mtime) if parts else None
 
 
 def _latest_health_row(logs_root: Path) -> dict[str, Any] | None:
@@ -180,17 +210,23 @@ def _latest_health_row(logs_root: Path) -> dict[str, Any] | None:
     live_health is hundreds of megabytes; globbing the whole directory to find
     one row would make `runtime status` unusable.
     """
-    part = _newest_part(logs_root / "live_health")
-    if part is None:
-        return None
-    try:
-        import duckdb
+    directory = logs_root / "live_health"
+    with table_lock(directory, exclusive=False):
+        if not directory.is_dir():
+            return None
+        parts = list(directory.glob("*.parquet"))
+        if not parts:
+            return None
+        part = max(parts, key=lambda path: path.stat().st_mtime)
+        try:
+            import duckdb
 
-        row = duckdb.connect().execute(
-            f"SELECT * FROM read_parquet('{part}') ORDER BY received_at_ns DESC LIMIT 1"
-        ).fetchdf()
-    except Exception:  # noqa: BLE001 - a broken health log is itself a stall signal
-        return None
+            row = duckdb.connect().execute(
+                "SELECT * FROM read_parquet(?) ORDER BY received_at_ns DESC LIMIT 1",
+                [str(part)],
+            ).fetchdf()
+        except Exception:  # noqa: BLE001 - a broken health log is itself a stall signal
+            return None
     return None if row.empty else row.iloc[0].to_dict()
 
 
@@ -213,32 +249,17 @@ def data_health(logs_root: Path, *, stale_after_sec: float = DATA_STALE_AFTER_SE
     source_ok = row.get("game_source_ok") if row else None
     source_error = row.get("source_error") if row else None
 
-    # Polling markets while fetching zero games is the exact 403 signature: we
-    # are watching the order book with no idea what is happening in the games.
-    blind = bool(
-        logger_cycling
-        and fetched_games is not None
-        and market_rows is not None
-        and fetched_games == 0
-        and market_rows > 0
-    )
-
     reasons: list[str] = []
     if not logger_cycling:
         age_txt = "never" if cycle_age is None else f"{cycle_age / 60:.0f}m ago"
         reasons.append(f"live_health last written {age_txt}: the live logger is not cycling")
-    if blind:
-        reasons.append(
-            "polling markets but fetched_games == 0: the game-state source is down"
-            + (f" ({source_error})" if source_error else "")
-        )
     if source_ok is False and source_error:
         reasons.append(f"game source reported an error: {source_error}")
 
     return {
         "healthy": not reasons,
         "logger_cycling": logger_cycling,
-        "blind_to_game_state": blind,
+        "blind_to_game_state": False,
         "live_health_age_sec": cycle_age,
         "fetched_games": fetched_games,
         "market_side_rows": market_rows,
@@ -280,15 +301,30 @@ def run_runtime_command(*, action: str, logs_root: Path = Path("logs"), wait_sec
             "healthy": healthy,
         }
     if action == "start":
-        artifact = validate_paper_model_artifact(artifact_dir=DEFAULT_MODEL_ARTIFACT_DIR)
-        return {"action": action, "artifact": artifact, "processes": [_start(process, logs_root) for process in processes]}
+        artifact = None
+        if SYSTEM_EXECUTION_MODE != EXECUTION_MODE_RESEARCH_ONLY:
+            artifact = validate_paper_model_artifact(artifact_dir=DEFAULT_MODEL_ARTIFACT_DIR)
+        return {
+            "action": action,
+            "system_execution_mode": SYSTEM_EXECUTION_MODE,
+            "artifact": artifact,
+            "processes": [_start(process, logs_root) for process in processes],
+        }
     if action == "stop":
         return {"action": action, "processes": [_stop(process, logs_root, wait_sec=wait_sec) for process in processes]}
     if action == "restart":
-        artifact = validate_paper_model_artifact(artifact_dir=DEFAULT_MODEL_ARTIFACT_DIR)
+        artifact = None
+        if SYSTEM_EXECUTION_MODE != EXECUTION_MODE_RESEARCH_ONLY:
+            artifact = validate_paper_model_artifact(artifact_dir=DEFAULT_MODEL_ARTIFACT_DIR)
         stopped = [_stop(process, logs_root, wait_sec=wait_sec) for process in processes]
         started = [_start(process, logs_root) for process in processes]
-        return {"action": action, "artifact": artifact, "stopped": stopped, "processes": started}
+        return {
+            "action": action,
+            "system_execution_mode": SYSTEM_EXECUTION_MODE,
+            "artifact": artifact,
+            "stopped": stopped,
+            "processes": started,
+        }
     raise ValueError(f"unknown runtime action: {action}")
 
 

@@ -1,6 +1,5 @@
 import pandas as pd
 import numpy as np
-import pytest
 from pathlib import Path
 from dota2bot.paper_sizing_report import run_sizing_report
 
@@ -127,7 +126,7 @@ def test_sizing_logic(monkeypatch, capsys, tmp_path: Path):
         max_map_notional=25.0, # force map cap for m1
     )
     
-    out = capsys.readouterr().out
+    capsys.readouterr()
     
     r_map = {r["sizing"]: r for r in results}
     
@@ -150,7 +149,6 @@ def test_sizing_logic(monkeypatch, capsys, tmp_path: Path):
     # let's look at the underlying df
     es_df = es["df"]
     pos1_shares = es_df[es_df["position_id"] == "1"]["sim_shares"].iloc[0]
-    pos2_shares_raw = (1000 * 0.005 * 1.5) / 0.5
     # pos2 has liq cap = 2.5
     pos2_shares = es_df[es_df["position_id"] == "2"]["sim_shares"].iloc[0]
     assert pos1_shares == 5.0

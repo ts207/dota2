@@ -148,3 +148,40 @@ def test_signal_group_label_gettoplive_variants():
     assert _signal_group_label({"gettoplive_candidate", "primary", "control"}) == "primary_gettoplive_control"
     assert _signal_group_label({"control"}) == "control_only"
     assert _signal_group_label({"primary"}) == "primary_only"
+
+
+def test_validation_global_totals_exclude_virtual_shadow_pnl(tmp_path: Path):
+    decisions = pd.DataFrame([{col: None for col in DECISION_COLUMNS} for _ in range(2)])
+    decisions["decision_id"] = ["confirmatory", "shadow"]
+    decisions["model_name"] = [
+        "gettoplive_kill_mom_favorite_hold_rule",
+        "gettoplive_kill_mom_favorite_hold_rule",
+    ]
+    decisions["strategy_name"] = [
+        "paper_gettoplive_kill_mom_favorite_hold_v2",
+        "paper_gettoplive_kill_mom_favorite_hold_v1",
+    ]
+    decisions["candidate_group"] = ["gettoplive_candidate", "gettoplive_candidate"]
+    decisions["execution_role"] = ["confirmatory", "shadow"]
+    decisions["match_id"] = ["m1", "m2"]
+    decisions["current_game_number"] = [1, 1]
+    decisions["canonical_exposure_id"] = ["m1::1::YES", "m2::1::YES"]
+    decisions["received_at_ns"] = [100, 200]
+    decisions["side"] = ["YES", "YES"]
+    decisions["signal"] = [True, True]
+    decisions["ask"] = [0.50, 0.50]
+    decisions["settled_win"] = [True, True]
+    decisions["paper_pnl_per_share"] = [0.50, 0.50]
+    decisions["pnl_slip_1c"] = [0.49, 0.49]
+    decisions["pnl_slip_2c"] = [0.48, 99.0]
+    out_dir = tmp_path / ACTIVE_SETTLED_PAPER_DECISIONS_NAME
+    out_dir.mkdir()
+    decisions.to_parquet(out_dir / "latest.parquet", index=False)
+
+    summary = json.loads(run_paper_validation_report(logs_root=tmp_path, output_format="json"))
+
+    assert summary["global_non_control"]["trade_rows"] == 1
+    assert summary["global_non_control"]["pnl_slip_2c"] == pytest.approx(0.48)
+    assert {row["model_name"] for row in summary["models"]} == {
+        "gettoplive_kill_mom_favorite_hold_rule"
+    }
